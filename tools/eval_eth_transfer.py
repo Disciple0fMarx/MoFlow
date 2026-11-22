@@ -6,10 +6,10 @@ normalization statistics from the evaluation scene: inputs are normalized with
 ``--norm-scene``'s LOSO train-split statistics (the statistics the checkpoint
 was trained with), while the test windows come from ``--eval-scene``.
 
-Output: one CSV row per run with
-``condition,ade_min,fde_min,ade_avg,fde_avg,n_agents`` in original (meter)
-scale. ``*_min`` selects the best of the K sampled trajectories; ``*_avg``
-averages over all K samples.
+Output: one CSV row per run with the native MoFlow metrics at 1.2/2.4/3.6/4.8 s
+in original (meter) scale, plus the legacy 4.8 s ``ade_min``/``fde_min``/
+``ade_avg``/``fde_avg`` aliases. JADE/JFDE, A_var/F_var, and MASD are computed
+with the exact ``Trainer`` implementations used during training validation.
 
 Example::
 
@@ -30,7 +30,6 @@ import os
 import sys
 from pathlib import Path
 
-import numpy as np
 import torch
 from einops import rearrange
 from torch.utils.data import DataLoader
@@ -41,8 +40,24 @@ from data.dataloader_eth_ucy import ETHDataset, seq_collate_eth
 from models.backbone_eth_ucy import ETHMotionTransformer
 from models.flow_matching import FlowMatcher
 from tools.visualize_trajectory_comparison import load_checkpoint_state
+from trainer.denoising_model_trainers import Trainer
 from utils.config import Config
 from utils.normalization import unnormalize_min_max
+from utils.utils import set_random_seed
+
+_METRIC_NAMES = (
+    "ADE_min",
+    "FDE_min",
+    "ADE_avg",
+    "FDE_avg",
+    "JADE_min",
+    "JFDE_min",
+    "JADE_avg",
+    "JFDE_avg",
+    "A_var",
+    "F_var",
+    "MASD",
+)
 
 
 class _NullLogger:
@@ -65,11 +80,26 @@ def main():
     p.add_argument("--norm-scene", required=True)
     p.add_argument("--eval-scene", required=True)
     p.add_argument("--split", default="test", choices=["test", "train"])
-    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Defaults to cfg.train_batch_size so native JADE/JFDE match validation.",
+    )
     p.add_argument("--n-batches", type=int, default=0)
     p.add_argument("--sampling-steps", type=int, default=None)
     p.add_argument("--video-mode", choices=["off", "static", "full"], default=None)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--num-workers", type=int, default=0)
+    p.add_argument("--condition", default="baseline")
+    p.add_argument(
+        "--per-agent-out",
+        default=None,
+        help=(
+            "Optional path for a per-agent CSV with columns "
+            "fold,mode,window_id,agent_id,ade_min,fde_min."
+        ),
+    )
     p.add_argument("--use-ema", action="store_true")
     p.add_argument("--out", required=True)
     args = p.parse_args()
@@ -166,11 +196,12 @@ def main():
         type="original",
         video_mode=video_mode,
     )
+    batch_size = args.batch_size or int(getattr(cfg, "train_batch_size", 32))
     loader = DataLoader(
         dset,
-        batch_size=args.batch_size,
+        batch_size=batch_size,
         shuffle=False,
-        num_workers=0,
+        num_workers=args.num_workers,
         collate_fn=seq_collate_eth,
         pin_memory=torch.cuda.is_available(),
     )
@@ -184,19 +215,23 @@ def main():
     denoiser.to(device)
     denoiser.eval()
 
-    ade_sum = 0.0
-    fde_sum = 0.0
-    ade_avg_sum = 0.0
-    fde_avg_sum = 0.0
+    print(
+        f"[eth-transfer] batch_size={batch_size} seed={args.seed} "
+        f"n_batches={len(loader)}",
+        flush=True,
+    )
+
+    metric_impl = Trainer.__new__(Trainer)
+    totals = {name: [0.0, 0.0, 0.0, 0.0] for name in _METRIC_NAMES}
+    set_random_seed(args.seed)
     n_agents = 0
+    per_agent_rows: list[dict[str, object]] = []
     for i, batch in enumerate(loader):
         if args.n_batches and i >= args.n_batches:
             break
         batch = {
             k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()
         }
-        torch.manual_seed(args.seed)
-        np.random.seed(args.seed)
         with torch.no_grad():
             pred, *_ = denoiser.sample(
                 batch, num_trajs=int(cfg.denoising_head_preds), return_all_states=False
@@ -207,10 +242,51 @@ def main():
         pred = unnormalize_min_max(pred, cfg.fut_traj_min, cfg.fut_traj_max, -1, 1)
         gt = rearrange(batch["fut_traj_original_scale"], "b a f d -> (b a) f d")
         dist = torch.linalg.norm(pred - gt[:, None], dim=-1)  # [BA, K, F]
-        ade_sum += dist.mean(dim=-1).min(dim=-1).values.sum().item()
-        fde_sum += dist[..., -1].min(dim=-1).values.sum().item()
-        ade_avg_sum += dist.mean(dim=-1).mean(dim=-1).sum().item()
-        fde_avg_sum += dist[..., -1].mean(dim=-1).sum().item()
+        if args.per_agent_out:
+            idx_tensor = batch.get("index")
+            ped_ids = getattr(dset, "ped_ids", None)
+            best_ade = dist.mean(dim=-1).min(dim=1).values
+            best_fde = dist[..., -1].min(dim=1).values
+            for sample in range(dist.shape[0]):
+                window_id = (
+                    int(idx_tensor[sample].item())
+                    if idx_tensor is not None
+                    else int(n_agents + sample)
+                )
+                agent_id = (
+                    int(ped_ids[window_id])
+                    if ped_ids is not None and 0 <= window_id < len(ped_ids)
+                    else -1
+                )
+                per_agent_rows.append(
+                    {
+                        "fold": args.eval_scene,
+                        "mode": video_mode,
+                        "window_id": window_id,
+                        "agent_id": agent_id,
+                        "ade_min": f"{float(best_ade[sample]):.9f}",
+                        "fde_min": f"{float(best_fde[sample]):.9f}",
+                    }
+                )
+        for t in range(4):
+            end_frame = 3 * (t + 1)
+            ade, fde, ade_avg, fde_avg = metric_impl.compute_ADE_FDE(dist, end_frame)
+            jade, jfde, jade_avg, jfde_avg = metric_impl.compute_JADE_JFDE(
+                dist, end_frame
+            )
+            a_var, f_var = metric_impl.compute_avar_fvar(pred, end_frame)
+            masd = metric_impl.compute_MASD(pred, end_frame)
+            totals["ADE_min"][t] += float(ade)
+            totals["FDE_min"][t] += float(fde)
+            totals["ADE_avg"][t] += float(ade_avg)
+            totals["FDE_avg"][t] += float(fde_avg)
+            totals["JADE_min"][t] += float(jade)
+            totals["JFDE_min"][t] += float(jfde)
+            totals["JADE_avg"][t] += float(jade_avg)
+            totals["JFDE_avg"][t] += float(jfde_avg)
+            totals["A_var"][t] += float(a_var)
+            totals["F_var"][t] += float(f_var)
+            totals["MASD"][t] += float(masd)
         n_agents += dist.shape[0]
         if (i + 1) % 10 == 0:
             print(f"[eth-transfer] batch {i + 1}/{len(loader)}", flush=True)
@@ -218,31 +294,67 @@ def main():
     if n_agents == 0:
         raise SystemExit("No test agents evaluated.")
 
-    ade = ade_sum / n_agents
-    fde = fde_sum / n_agents
-    ade_avg = ade_avg_sum / n_agents
-    fde_avg = fde_avg_sum / n_agents
+    if args.per_agent_out:
+        per_agent_path = Path(args.per_agent_out)
+        per_agent_path.parent.mkdir(parents=True, exist_ok=True)
+        with per_agent_path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(
+                fh,
+                fieldnames=[
+                    "fold",
+                    "mode",
+                    "window_id",
+                    "agent_id",
+                    "ade_min",
+                    "fde_min",
+                ],
+            )
+            writer.writeheader()
+            writer.writerows(per_agent_rows)
+        print(
+            f"[eth-transfer] per-agent rows -> {per_agent_path} ({len(per_agent_rows)})",
+            flush=True,
+        )
+
+    metrics = {name: [value / n_agents for value in totals[name]] for name in totals}
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "condition",
+        "eval_scene",
+        "norm_scene",
+        "video_mode",
+        "split",
+        "n_agents",
+        "ade_min",
+        "fde_min",
+        "ade_avg",
+        "fde_avg",
+    ]
+    header += [f"{name}_{t}s" for t in range(1, 5) for name in _METRIC_NAMES]
+    row = [
+        args.condition,
+        args.eval_scene,
+        args.norm_scene,
+        video_mode,
+        args.split,
+        n_agents,
+        f"{metrics['ADE_min'][3]:.6f}",
+        f"{metrics['FDE_min'][3]:.6f}",
+        f"{metrics['ADE_avg'][3]:.6f}",
+        f"{metrics['FDE_avg'][3]:.6f}",
+    ]
+    row += [f"{metrics[name][t]:.6f}" for t in range(4) for name in _METRIC_NAMES]
     with open(f"{out}.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(
-            ["condition", "ade_min", "fde_min", "ade_avg", "fde_avg", "n_agents"]
-        )
-        w.writerow(
-            [
-                "baseline",
-                f"{ade:.6f}",
-                f"{fde:.6f}",
-                f"{ade_avg:.6f}",
-                f"{fde_avg:.6f}",
-                n_agents,
-            ]
-        )
+        w.writerow(header)
+        w.writerow(row)
     print(
         f"[eth-transfer] scene={args.eval_scene} norm={args.norm_scene} "
-        f"ADE_min={ade:.4f} FDE_min={fde:.4f} "
-        f"ADE_avg={ade_avg:.4f} FDE_avg={fde_avg:.4f} n={n_agents}",
+        f"ADE_min={metrics['ADE_min'][3]:.4f} FDE_min={metrics['FDE_min'][3]:.4f} "
+        f"ADE_avg={metrics['ADE_avg'][3]:.4f} FDE_avg={metrics['FDE_avg'][3]:.4f} "
+        f"JADE_min={metrics['JADE_min'][3]:.4f} "
+        f"JFDE_min={metrics['JFDE_min'][3]:.4f} n={n_agents}",
         flush=True,
     )
 

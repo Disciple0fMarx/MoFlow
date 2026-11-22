@@ -28,7 +28,10 @@ BATCH_SIZE=${BATCH_SIZE:-32}
 EVAL_BATCH_SIZE=${EVAL_BATCH_SIZE:-64}
 
 SUBSETS=("eth" "hotel" "univ" "zara1" "zara2")
-MODES=("off" "static" "full")
+MODE_LIST="${MODE_LIST:-off static full}"
+read -r -a MODES <<< "$MODE_LIST"
+FEATURE_PROFILE="${FEATURE_PROFILE:-centercrop}"
+SEED="${SEED:-42}"
 
 mkdir -p "$REPO_DIR/results_eth_ucy/loso_full_matrix"/{checkpoints,metrics,logs,viz}
 mkdir -p "$REPO_DIR/logs_loso_full"
@@ -65,6 +68,7 @@ for SUBSET in "${SUBSETS[@]}"; do
       --batch_size "$BATCH_SIZE" \
       --data_dir "$DATA_DIR" \
       --video_features_root "$FEATURES_ROOT" \
+      --fix_random_seed --seed "${SEED:-42}" \
       2>&1 | tee "$REPO_DIR/logs_loso_full/${SUBSET}_${MODE}_train.log"
 
     CKPT=$(find "$REPO_DIR/results_eth_ucy/cor_fm" -name "*_${SUBSET}_vm${MODE}*" -path "*/models/checkpoint_best.pt" | head -1)

@@ -6,11 +6,13 @@ Direct ETH/UCY equivalent of tools/generate_synchronized_comparisons.py.
 from __future__ import annotations
 
 import argparse
+import csv
 import gc
 import json
 import os
 import sys
 import traceback
+from collections import defaultdict
 from pathlib import Path
 
 from einops import rearrange
@@ -37,7 +39,7 @@ matplotlib.rcParams.update({
     "axes.spines.right": False,
     "figure.dpi": 110,
     "savefig.dpi": 300,
-    "savefig.bbox": "tight",
+    "savefig.bbox": "standard",
     "pdf.fonttype": 42,
     "ps.fonttype": 42,
 })
@@ -51,7 +53,10 @@ from matplotlib.patches import Rectangle
 from torch.utils.data import DataLoader
 
 from data.dataloader_eth_ucy import ETHDataset, seq_collate_eth
-from data.tu_clausthal_eth_ucy_parser import TU_CLAUSTHAL_MAP
+from data.tu_clausthal_eth_ucy_parser import (TU_CLAUSTHAL_MAP,
+                                              load_split_ranges,
+                                              load_trajectories,
+                                              window_trajectories)
 from models.backbone_eth_ucy import ETHMotionTransformer
 from models.flow_matching import FlowMatcher
 from utils.config import Config
@@ -131,7 +136,7 @@ def _apply_run_bounds(cfg, run_dir=None, ckpt=None):
     return bounds
 
 def load_ckpt_flexible(ckpt_path, model):
-    ckpt = torch.load(ckpt_path, map_location="cpu")
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     sd = None
     if isinstance(ckpt, dict):
         for k in ["state_dict", "model_state_dict", "model", "ema_state_dict"]:
@@ -157,7 +162,16 @@ def load_ckpt_flexible(ckpt_path, model):
 
 def find_checkpoint(scene, mode, cor_fm_root="results_eth_ucy/cor_fm", flat_dir="results_eth_ucy/loso_full_matrix/checkpoints"):
     flat = os.path.join(flat_dir, f"{scene}_{mode}.pt")
-    if os.path.exists(flat): return flat, None
+    if os.path.exists(flat):
+        # The remote runner records the originating training run next to the
+        # copied checkpoint so norm bounds/config stay strictly attributable.
+        run_dir = None
+        marker = Path(f"{flat}.run_dir")
+        if marker.is_file():
+            candidate = Path(marker.read_text(encoding="utf-8").strip())
+            if candidate.is_dir():
+                run_dir = str(candidate)
+        return flat, run_dir
     vm = f"vm{mode}"
     import glob
     cands = []
@@ -353,6 +367,29 @@ def ensure_2d_coords(arr):
     return None
 
 
+def _path_pixel_metrics(points, width=None, height=None):
+    """Summarize one projected path for qualitative geometric verification."""
+    p = ensure_2d_coords(points)
+    if p is None or len(p) == 0:
+        return None
+    finite = bool(np.isfinite(p).all())
+    out = {
+        "finite": finite,
+        "n_points": int(len(p)),
+        "start_px": [float(p[0, 0]), float(p[0, 1])],
+        "end_px": [float(p[-1, 0]), float(p[-1, 1])],
+    }
+    if width is not None and height is not None:
+        in_bounds = (
+            (p[:, 0] >= 0)
+            & (p[:, 0] < float(width))
+            & (p[:, 1] >= 0)
+            & (p[:, 1] < float(height))
+        )
+        out["in_bounds_fraction"] = float(in_bounds.mean())
+    return out
+
+
 def shared_limits_eth(bundles, background, scene, ds_ref):
     arrays = []
     for b in bundles.values():
@@ -435,23 +472,23 @@ def best_of_k_eth(pred,gt,cfg,ds=None,init_pos=None):
         init_a = np.asarray(init_pos)
         if init_a.ndim==1:
             init_a = init_a.reshape(1,2)
-        elif init_a.ndim==2 and init_a.shape[0] != gt_t.shape[0]:
-            # if [A,2] mismatched, keep as-is for broadcasting attempt
-            pass
         init_t = torch.tensor(init_a, dtype=torch.float32)
-        # align to [A,2] when possible
-        if init_t.ndim==2 and init_t.shape[0]==gt_t.shape[0]:
-            anchor = init_t.reshape(1,1,gt_t.shape[0],1,2)
-            gt_abs = gt_t.unsqueeze(0) + anchor[0,0]
-            pred_abs = pred_r + anchor
-        else:
-            anchor = init_t.reshape(1,1,-1,1,2)
-            gt_abs = gt_t.unsqueeze(0) + anchor[0,0]
-            pred_abs = pred_r + anchor
-        gt_t = gt_abs
-        pred_r = pred_abs
+        if init_t.ndim != 2 or init_t.shape[-1] != 2:
+            raise ValueError(f"init_pos must be [A,2], got {tuple(init_t.shape)}")
+        if init_t.shape[0] != gt_t.shape[0]:
+            if init_t.shape[0] == 1:
+                init_t = init_t.expand(gt_t.shape[0], 2)
+            else:
+                raise ValueError(
+                    "init_pos agent count does not match ground truth: "
+                    f"{init_t.shape[0]} vs {gt_t.shape[0]}"
+                )
+        # Keep gt_t as [A,F,2] and broadcast the anchor over K hypotheses.
+        anchor = init_t.reshape(1, 1, gt_t.shape[0], 1, 2)
+        gt_t = gt_t + init_t.reshape(gt_t.shape[0], 1, 2)
+        pred_r = pred_r + anchor
     diff=pred_r[0]-gt_t.unsqueeze(0)  # [K,A,F,2]
-    ade_k = torch.norm(diff,-1).mean(-1)  # [K,A]
+    ade_k = torch.norm(diff, dim=-1).mean(-1)  # [K,A]
     ade_k = ade_k.mean(-1) if ade_k.ndim>1 else ade_k
     ade_min,bi=ade_k.min(0)
     return float(ade_min.detach().cpu().reshape(()).item()), int(bi.detach().cpu().reshape(()).item()), pred_r[0].detach().cpu(), gt_t.unsqueeze(0).detach().cpu()
@@ -477,6 +514,324 @@ def _draw_agent_crops(ax, agent_crops, scene_name=None):
     return
 
 
+def _path_length(points):
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    if pts.shape[0] < 2:
+        return 0.0
+    return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+
+
+def _read_strategic_candidates(scene, metrics_csv, data_dir, past_frames, future_frames,
+                               min_observed_path_m, min_future_path_m):
+    metrics_path = Path(metrics_csv)
+    if not metrics_path.is_file():
+        raise FileNotFoundError(f"Strategic selection metrics CSV not found: {metrics_path}")
+    by_key = defaultdict(dict)
+    with metrics_path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("fold") != scene:
+                continue
+            try:
+                window_id = int(row["window_id"])
+                agent_id = int(float(row["agent_id"]))
+                by_key[(window_id, agent_id)][row["mode"]] = (
+                    float(row["ade_min"]),
+                    float(row["fde_min"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+    if not by_key:
+        raise RuntimeError(f"No per-agent metrics found for scene={scene} in {metrics_path}")
+
+    split_file = _REPO_ROOT / "data/eth_ucy/splits/tu_clausthal_splits.json"
+    split_ranges = load_split_ranges(str(split_file))
+    traj = load_trajectories(str(data_dir), scene)["traj"]
+    windows, _start_frames, ped_ids = window_trajectories(
+        traj,
+        int(past_frames),
+        int(future_frames),
+        [split_ranges[scene]["test"]],
+    )
+
+    candidates = []
+    for (window_id, agent_id), modes in by_key.items():
+        if set(modes) != set(VARIANTS):
+            continue
+        if window_id < 0 or window_id >= len(windows):
+            continue
+        if int(ped_ids[window_id]) != int(agent_id):
+            continue
+        ade_off = modes["off"][0]
+        ade_static = modes["static"][0]
+        ade_full = modes["full"][0]
+        margin = min(ade_off, ade_static) - ade_full
+        if not (ade_full < ade_static and ade_full < ade_off and margin > 0.0):
+            continue
+        seq = np.asarray(windows[window_id], dtype=float)
+        observed = seq[:int(past_frames)]
+        future = seq[int(past_frames):int(past_frames) + int(future_frames)]
+        observed_path = _path_length(observed)
+        observed_disp = float(np.linalg.norm(observed[-1] - observed[0])) if len(observed) >= 2 else 0.0
+        future_path = _path_length(future)
+        if (
+            observed_path < float(min_observed_path_m)
+            or observed_disp < 0.5
+            or future_path < float(min_future_path_m)
+        ):
+            continue
+        candidates.append({
+            "scene": scene,
+            "window_idx": int(window_id),
+            "agent_id": int(agent_id),
+            "rank": None,
+            "rule": "best_full_gain_over_static_and_off",
+            "margin_m": float(margin),
+            "ade_off_m": float(ade_off),
+            "ade_static_m": float(ade_static),
+            "ade_full_m": float(ade_full),
+            "fde_off_m": float(modes["off"][1]),
+            "fde_static_m": float(modes["static"][1]),
+            "fde_full_m": float(modes["full"][1]),
+            "observed_path_m": float(observed_path),
+            "observed_disp_m": float(observed_disp),
+            "future_path_m": float(future_path),
+            "metrics_csv": str(metrics_path),
+        })
+    candidates.sort(key=lambda c: (-c["margin_m"], c["ade_full_m"], c["window_idx"], c["agent_id"]))
+    for rank, candidate in enumerate(candidates, start=1):
+        candidate["rank"] = rank
+    if not candidates:
+        raise RuntimeError(
+            f"No candidates for {scene} satisfy strict full-gain and path-length filters "
+            f"in {metrics_path}"
+        )
+    return candidates
+
+
+def _ordered_candidates_by_agent(candidates):
+    seen_agents = set()
+    ordered = []
+    for candidate in candidates:
+        agent_id = int(candidate["agent_id"])
+        if agent_id in seen_agents:
+            continue
+        seen_agents.add(agent_id)
+        ordered.append(candidate)
+    return ordered
+
+
+def _write_verification(path, verification):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(verification, indent=2, sort_keys=True))
+
+
+def _safe_float(value, default=0.0):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if np.isfinite(number) else default
+
+
+def _summary_row(scene, gallery_rank, candidate, verification, png_path, json_path, attempts):
+    anchor = verification.get("observed_anchor", {})
+    gradcam = verification.get("gradcam", {})
+    cam_stats = gradcam.get("cam_stats", {})
+    alpha_stats = gradcam.get("alpha_stats", {})
+    geometry = gradcam.get("geometry", {})
+    modes = verification.get("modes", {})
+    ade_off = _safe_float((modes.get("off") or {}).get("ade_min_m"), candidate["ade_off_m"])
+    ade_static = _safe_float((modes.get("static") or {}).get("ade_min_m"), candidate["ade_static_m"])
+    ade_full = _safe_float((modes.get("full") or {}).get("ade_min_m"), candidate["ade_full_m"])
+    window = int(candidate["window_idx"])
+    return {
+        "scene": scene,
+        "gallery_rank": int(gallery_rank),
+        "source_rank": int(candidate.get("rank") or 0),
+        "window_idx": window,
+        "agent_id": int(candidate["agent_id"]),
+        "ade_off_m": ade_off,
+        "ade_static_m": ade_static,
+        "ade_full_m": ade_full,
+        "gain_vs_static_m": ade_static - ade_full,
+        "gain_vs_off_m": ade_off - ade_full,
+        "margin_m": min(ade_off, ade_static) - ade_full,
+        "fde_off_m": _safe_float((modes.get("off") or {}).get("fde_min_m"), candidate.get("fde_off_m")),
+        "fde_static_m": _safe_float((modes.get("static") or {}).get("fde_min_m"), candidate.get("fde_static_m")),
+        "fde_full_m": _safe_float((modes.get("full") or {}).get("fde_min_m"), candidate.get("fde_full_m")),
+        "observed_path_m": _safe_float(candidate.get("observed_path_m")),
+        "observed_disp_m": _safe_float(candidate.get("observed_disp_m")),
+        "future_path_m": _safe_float(candidate.get("future_path_m")),
+        "anchor_frame": int(verification.get("anchor_frame") or 0),
+        "observed_anchor_median_px": _safe_float(anchor.get("median_px")),
+        "frac_within_10px": _safe_float(anchor.get("frac_within_10px")),
+        "gradcam_status": gradcam.get("status", "unknown"),
+        "gradcam_score": _safe_float(gradcam.get("score")),
+        "gradcam_best_idx": int(gradcam.get("best_idx", -1) or -1),
+        "cam_min": _safe_float(cam_stats.get("min")),
+        "cam_max": _safe_float(cam_stats.get("max")),
+        "cam_mean": _safe_float(cam_stats.get("mean")),
+        "cam_std": _safe_float(cam_stats.get("std")),
+        "cam_p95": _safe_float(cam_stats.get("p95")),
+        "cam_p99": _safe_float(cam_stats.get("p99")),
+        "cam_frac_zero": _safe_float(cam_stats.get("frac_zero")),
+        "cam_peak_frac": _safe_float(cam_stats.get("peak_frac")),
+        "alpha_abs_mean": _safe_float(alpha_stats.get("abs_mean")),
+        "alpha_abs_max": _safe_float(alpha_stats.get("abs_max")),
+        "alpha_frac_near_zero": _safe_float(alpha_stats.get("frac_near_zero")),
+        "cam_input_shape": ";".join(str(int(v)) for v in gradcam.get("cam_shape", [])),
+        "inverse_rect_xyxy_native": ";".join(
+            str(int(v)) for v in geometry.get("inverse_rect_xyxy_native", [])
+        ),
+        "attempts": int(attempts),
+        "png_path": str(png_path),
+        "json_path": str(json_path),
+    }
+
+
+def _finalize_panel(ax, width, height):
+    ax.set_xlim(0, float(width))
+    ax.set_ylim(float(height), 0)
+    ax.set_box_aspect(float(height) / float(width))
+    ax.set_xlabel("x [px]")
+    ax.set_ylabel("y [px]")
+    ax.tick_params(labelsize=8)
+
+
+def _gradcam_native_overlay(frame_rgb, cam2d, preprocess, alpha=0.4):
+    from PIL import Image
+    from torchvision import transforms
+
+    height, width = frame_rgb.shape[:2]
+    resize_t = None
+    crop_t = None
+    for transform in preprocess.transforms:
+        if isinstance(transform, transforms.Resize):
+            resize_t = transform
+        elif isinstance(transform, transforms.CenterCrop):
+            crop_t = transform
+
+    cam_arr = np.asarray(cam2d, dtype=np.float32)
+    mask = np.ones((height, width, 1), dtype=np.float32)
+    resized_size = None
+    if resize_t is not None:
+        rsize = resize_t.size
+        resized_size = [int(rsize), int(rsize)] if isinstance(rsize, int) else [int(v) for v in rsize]
+
+    if crop_t is None:
+        # Full-frame preprocessing: the network saw the whole aspect-preserved
+        # frame, so the CAM maps directly onto the native image rectangle.
+        cam_canvas = cv2.resize(
+            cam_arr, (width, height), interpolation=cv2.INTER_LINEAR
+        )
+        x0, y0, x1, y1 = 0, 0, width, height
+        geometry = {
+            "native_shape": [int(height), int(width)],
+            "preprocess_profile": "full_frame",
+            "resized_size": resized_size,
+            "center_crop_size": None,
+            "center_crop_xyxy_in_resized": None,
+            "inverse_rect_xyxy_native": [int(x0), int(y0), int(x1), int(y1)],
+            "cam_input_shape": [int(cam_arr.shape[0]), int(cam_arr.shape[1])],
+            "overlay_alpha": float(alpha),
+        }
+    else:
+        if resize_t is None:
+            raise RuntimeError(
+                "Grad-CAM preprocess must contain a Resize transform"
+            )
+        pil = Image.fromarray(frame_rgb)
+        resized = transforms.Resize(resize_t.size)(pil)
+        resized_w, resized_h = resized.size
+        crop_size = crop_t.size
+        crop_w, crop_h = (
+            (crop_size, crop_size) if isinstance(crop_size, int) else crop_size
+        )
+        left = (resized_w - crop_w) // 2
+        top = (resized_h - crop_h) // 2
+        x0 = int(round(left * width / resized_w))
+        y0 = int(round(top * height / resized_h))
+        x1 = int(round((left + crop_w) * width / resized_w))
+        y1 = int(round((top + crop_h) * height / resized_h))
+        x1 = min(width, max(x0 + 1, x1))
+        y1 = min(height, max(y0 + 1, y1))
+
+        cam_crop = cv2.resize(
+            cam_arr, (crop_w, crop_h), interpolation=cv2.INTER_LINEAR
+        )
+        cam_rect = cv2.resize(
+            cam_crop, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR
+        )
+        cam_canvas = np.zeros((height, width), dtype=np.float32)
+        cam_canvas[y0:y1, x0:x1] = cam_rect
+        mask = np.zeros((height, width, 1), dtype=np.float32)
+        mask[y0:y1, x0:x1] = 1.0
+        geometry = {
+            "native_shape": [int(height), int(width)],
+            "preprocess_profile": "centercrop",
+            "resized_size": resized_size,
+            "center_crop_size": [int(crop_w), int(crop_h)],
+            "center_crop_xyxy_in_resized": [
+                int(left),
+                int(top),
+                int(left + crop_w),
+                int(top + crop_h),
+            ],
+            "inverse_rect_xyxy_native": [int(x0), int(y0), int(x1), int(y1)],
+            "cam_input_shape": [int(cam_arr.shape[0]), int(cam_arr.shape[1])],
+            "overlay_alpha": float(alpha),
+        }
+
+    heat_rgb, _ = _apply_jet(cam_canvas, float(alpha))
+    base = np.asarray(frame_rgb, dtype=np.float32) / 255.0
+    overlay = np.clip(
+        (1.0 - float(alpha) * mask) * base + float(alpha) * mask * heat_rgb,
+        0.0,
+        1.0,
+    )
+    return (overlay * 255.0).astype(np.uint8), geometry
+
+def _candidate_verification(verification, require_gradcam):
+    reasons = []
+    if not verification:
+        return False, ["no verification returned"]
+    modes = verification.get("modes", {})
+    if any(mode not in modes for mode in VARIANTS):
+        reasons.append("missing off/static/full mode metrics")
+    else:
+        ades = {mode: modes[mode].get("ade_min_m") for mode in VARIANTS}
+        if any(ade is None or not np.isfinite(float(ade)) for ade in ades.values()):
+            reasons.append("non-finite ADE_min")
+        else:
+            if not float(ades["full"]) < float(ades["static"]):
+                reasons.append("ADE_full >= ADE_static")
+            if not float(ades["full"]) < float(ades["off"]):
+                reasons.append("ADE_full >= ADE_off")
+    anchor = verification.get("observed_anchor", {})
+    if float(anchor.get("frac_within_10px") or 0.0) != 1.0:
+        reasons.append("observed_anchor.frac_within_10px != 1.0")
+    panels = verification.get("panel_geometry", [])
+    if len(panels) != 4:
+        reasons.append(f"expected 4 panel geometries, got {len(panels)}")
+    else:
+        expected_extent = [0.0, float(verification.get("background_shape", [0, 0])[1]),
+                           float(verification.get("background_shape", [0, 0])[0]), 0.0]
+        for panel in panels:
+            if [float(v) for v in panel.get("extent", [])] != expected_extent:
+                reasons.append(f"panel {panel.get('index')} extent mismatch")
+            if [float(v) for v in panel.get("xlim", [])] != [0.0, expected_extent[1]]:
+                reasons.append(f"panel {panel.get('index')} xlim mismatch")
+            if [float(v) for v in panel.get("ylim", [])] != [expected_extent[2], 0.0]:
+                reasons.append(f"panel {panel.get('index')} ylim mismatch")
+            if panel.get("xlabel") != "x [px]" or panel.get("ylabel") != "y [px]":
+                reasons.append(f"panel {panel.get('index')} axis labels mismatch")
+    gradcam = verification.get("gradcam", {})
+    if require_gradcam and gradcam.get("status") != "ok":
+        reasons.append(f"Grad-CAM status={gradcam.get('status')}")
+    return (not reasons), reasons
+
+
 def _resolve_dataset_agents(ckpt_path, cfg_m, batch, ds_fallback):
     ac = infer_agents_from_ckpt(ckpt_path)
     if ac is not None:
@@ -496,13 +851,17 @@ def _resolve_dataset_agents(ckpt_path, cfg_m, batch, ds_fallback):
         return int(getattr(cfg_m.MODEL.CONTEXT_ENCODER, 'AGENTS', 2))
 
 
-def _dry_run_mode_dataset(scene, mode, data_dir, base_cfg_path, device):
+def _dry_run_mode_dataset(
+    scene, mode, data_dir, base_cfg_path, device, features_root=None
+):
     cfg = Config(base_cfg_path, f"dry_{scene}_{mode}")
     cfg.device = device
     cfg.data_norm = "original"
     try:
         cfg.MODEL.CONTEXT_ENCODER.VIDEO_MODE = mode
         cfg.MODEL.CONTEXT_ENCODER.USE_VIDEO = mode != "off"
+        if features_root:
+            cfg.MODEL.CONTEXT_ENCODER.VIDEO_FEATURES_ROOT = features_root
     except Exception:
         traceback.print_exc()
     ds = ETHDataset(
@@ -581,14 +940,24 @@ def _render_dry_run_alignment(
     obs_raw = to_numpy(batch["past_traj_original_scale"])
     gt_raw = to_numpy(batch["fut_traj_original_scale"])
     obs_xy = obs_raw[0, ..., :2] if obs_raw.ndim >= 4 else obs_raw[..., :2]
-    gt_xy = gt_raw[0, ..., :2] if gt_raw.ndim >= 4 else gt_raw[..., :2]
+    gt_rel = gt_raw[0, ..., :2] if gt_raw.ndim >= 4 else gt_raw[..., :2]
+    # ``fut_traj_original_scale`` is relative to the last observed pose.  Anchor
+    # it to that exact absolute world position before homography projection so
+    # the green future polyline continues the black observed polyline.
+    last_obs_world = np.asarray(obs_xy, dtype=float)[..., -1, :2]
+    gt_xy = np.asarray(gt_rel, dtype=float) + np.expand_dims(last_obs_world, axis=-2)
     obs_flat = np.asarray(obs_xy).reshape(-1, 2)
     gt_flat = np.asarray(gt_xy).reshape(-1, 2)
 
     mode_reports = {}
     for mode in VARIANTS:
         cfg_m, ds_m = _dry_run_mode_dataset(
-            scene, mode, data_dir, args.cfg, args.device
+            scene,
+            mode,
+            data_dir,
+            args.cfg,
+            args.device,
+            features_root=args.video_features_root,
         )
         batch_m = _batch_at(ds_m, chosen_bi)
         mode_start = _sample_start_frame_ids(ds_m, batch_m, chosen_bi)
@@ -671,6 +1040,45 @@ def _render_dry_run_alignment(
     if obs_p is None or gt_p is None or not np.isfinite(obs_p).all():
         raise RuntimeError(f"{scene}: projection produced non-finite overlay points")
 
+    obs_last_p = ensure_2d_coords(
+        world_to_pix_native(
+            ds_ref, last_obs_world, scene, target_res=(width, height)
+        )
+    )
+    gt_first_p = ensure_2d_coords(
+        world_to_pix_native(
+            ds_ref, np.asarray(gt_xy)[..., 0, :], scene, target_res=(width, height)
+        )
+    )
+    if obs_last_p is None or gt_first_p is None:
+        raise RuntimeError(f"{scene}: could not project future-continuity anchors")
+    continuity_gap = np.linalg.norm(
+        np.asarray(gt_first_p) - np.asarray(obs_last_p), axis=-1
+    )
+    world_gap = np.linalg.norm(
+        np.asarray(gt_xy, dtype=float)[..., 0, :]
+        - np.asarray(last_obs_world, dtype=float),
+        axis=-1,
+    )
+    future_continuity = {
+        "anchor": "last_observed_absolute_world",
+        "gap_px_median": float(np.median(continuity_gap)),
+        "gap_px_max": float(np.max(continuity_gap)),
+        "gap_px_limit": 250.0,
+        "world_gap_m_median": float(np.median(world_gap)),
+        "world_gap_m_max": float(np.max(world_gap)),
+        "agents": int(np.asarray(continuity_gap).size),
+    }
+    if (
+        not np.isfinite(continuity_gap).all()
+        or not np.isfinite(world_gap).all()
+        or future_continuity["gap_px_max"] > future_continuity["gap_px_limit"]
+    ):
+        raise RuntimeError(
+            f"{scene}: future trajectory is detached from the observed history "
+            f"(max gap {future_continuity['gap_px_max']:.1f}px)"
+        )
+
     fig, axes = plt.subplots(1, 4, figsize=(22.0, 5.6))
     extent = (0, width, height, 0)
     for ax, mode in zip(axes[:3], VARIANTS):
@@ -731,6 +1139,7 @@ def _render_dry_run_alignment(
         "background_video": str(scene_video_path(data_dir, scene)),
         "modes": mode_reports,
         "alignment": alignment,
+        "future_continuity": future_continuity,
         "overlay_points": {
             "observed": int(len(obs_p)),
             "future": int(len(gt_p)),
@@ -749,7 +1158,7 @@ def _render_dry_run_alignment(
     fig.tight_layout()
     png_path = out_dir / f"{scene}_synchronized_comparison_dry_run.png"
     json_path = out_dir / f"{scene}_synchronized_comparison_dry_run.json"
-    fig.savefig(png_path, dpi=220, bbox_inches="tight")
+    fig.savefig(png_path, dpi=220, bbox_inches=None)
     plt.close(fig)
     with open(json_path, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2, sort_keys=True)
@@ -758,14 +1167,140 @@ def _render_dry_run_alignment(
 
 
 def render_scene_eth(scene,args,out_dir,data_dir,device):
+    if getattr(args, "dry_run", False):
+        return _render_scene_one(scene, args, out_dir, data_dir, device, None, None)
+
+    rule = getattr(args, "selection_rule", "best_full_gain_over_static_and_off")
+    if rule != "best_full_gain_over_static_and_off":
+        raise ValueError(f"Unsupported selection rule: {rule}")
+    cfg_ref = Config(args.cfg, f"select_{scene}")
+    candidates = _read_strategic_candidates(
+        scene,
+        args.metrics_csv,
+        data_dir,
+        cfg_ref.past_frames,
+        cfg_ref.future_frames,
+        args.min_observed_path_m,
+        args.min_future_path_m,
+    )
+    if getattr(args, "window_id", None) is not None:
+        candidates = [c for c in candidates if c["window_idx"] == int(args.window_id)]
+    if not candidates:
+        raise RuntimeError(f"No eligible candidates for {scene} after --window-id filtering")
+
+    top_k = max(1, int(getattr(args, "top_k_candidates", 1)))
+    min_sep = max(1, int(getattr(args, "min_window_sep", 5)))
+    rank_idx = getattr(args, "rank_idx", None)
+    distinct_pool = _ordered_candidates_by_agent(candidates)
+    if rank_idx is not None:
+        rank_idx = int(rank_idx)
+        if rank_idx < 1 or rank_idx > len(distinct_pool):
+            raise RuntimeError(
+                f"{scene}: --rank-idx {rank_idx} out of range for {len(distinct_pool)} distinct-agent candidates"
+            )
+        pools = [distinct_pool[rank_idx - 1:rank_idx]]
+        top_k = 1
+    else:
+        pools = [distinct_pool, candidates]
+
+    accepted = []
+    attempted = set()
+    failures = []
+    for pool in pools:
+        if len(accepted) >= top_k:
+            break
+        for candidate in pool:
+            window_idx = int(candidate["window_idx"])
+            key = (window_idx, int(candidate["agent_id"]))
+            if key in attempted:
+                continue
+            if any(
+                abs(window_idx - int(item["candidate"]["window_idx"])) < min_sep
+                for item in accepted
+            ):
+                continue
+            attempted.add(key)
+            gallery_rank = int(rank_idx) if rank_idx is not None else len(accepted) + 1
+            stem = (
+                f"{scene}_rank{gallery_rank}_win{window_idx}"
+                if top_k > 1 or rank_idx is not None
+                else f"{scene}_synchronized_comparison"
+            )
+            print(
+                f"[ETH-UCY] {scene}: trying gallery_rank={gallery_rank} source_rank={candidate['rank']} "
+                f"window={window_idx} agent={candidate['agent_id']} margin={candidate['margin_m']:.6f}",
+                flush=True,
+            )
+            scene_args = argparse.Namespace(**vars(args))
+            scene_args.output_stem = stem
+            try:
+                verification = _render_scene_one(
+                    scene, scene_args, out_dir, data_dir, device, window_idx, candidate
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                failures.append(
+                    {
+                        "gallery_rank": gallery_rank,
+                        "source_rank": candidate["rank"],
+                        "window_idx": window_idx,
+                        "error": str(exc),
+                    }
+                )
+                continue
+            ok, reasons = _candidate_verification(
+                verification, getattr(args, "require_gradcam", False)
+            )
+            if not ok:
+                failures.append(
+                    {
+                        "gallery_rank": gallery_rank,
+                        "source_rank": candidate["rank"],
+                        "window_idx": window_idx,
+                        "reasons": reasons,
+                    }
+                )
+                continue
+            verification["gallery_rank"] = int(gallery_rank)
+            if verification.get("selection") is not None:
+                verification["selection"]["gallery_rank"] = int(gallery_rank)
+            output_files = verification.get("output_files", {})
+            json_path = Path(output_files.get("json") or out_dir / f"{stem}.json")
+            _write_verification(json_path, verification)
+            accepted.append(
+                {
+                    "scene": scene,
+                    "gallery_rank": int(gallery_rank),
+                    "candidate": candidate,
+                    "verification": verification,
+                    "attempts": len(attempted),
+                }
+            )
+            print(
+                f"[ETH-UCY] {scene}: accepted rank={gallery_rank} window={window_idx} "
+                f"agent={candidate['agent_id']} source_rank={candidate['rank']} "
+                f"margin={candidate['margin_m']:.6f}",
+                flush=True,
+            )
+            if len(accepted) >= top_k:
+                break
+
+    if len(accepted) < top_k:
+        raise RuntimeError(f"{scene}: only {len(accepted)}/{top_k} candidates verified: {failures}")
+    if top_k == 1 and rank_idx is None:
+        return accepted[0]["verification"]
+    return accepted
+
+
+def _render_scene_one(scene,args,out_dir,data_dir,device,chosen_bi=None,selection_info=None):
     cfg_ref=Config(args.cfg,f'sync_{scene}'); cfg_ref.device=device
     # Reference dataset is used for geometry/frame ids only; keep raw metres.
     cfg_ref.data_norm='original'
     ds_ref=ETHDataset(cfg=cfg_ref,training=False,data_dir=data_dir,subset=scene,rotate_time_frame=0,type='original',video_mode='full')
     loader=DataLoader(ds_ref,batch_size=1,shuffle=False,num_workers=0,collate_fn=seq_collate_eth)
     batch=None
-    chosen_bi = args.batch_idx
-    if getattr(args, 'batch_idx', 0) == 0:
+    chosen_bi = int(chosen_bi) if chosen_bi is not None else int(args.batch_idx)
+    if selection_info is None and getattr(args, 'batch_idx', 0) == 0:
         # scan for valid window with motion
         for bi in range(min(500,len(ds_ref))):
             try:
@@ -811,7 +1346,10 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
         # Build config from the run that produced this checkpoint so embedding shapes match natively.
         cfg_path=load_run_config(run_dir,args.cfg); cfg_m=Config(cfg_path,f'sync_{scene}_{mode}'); cfg_m.device=device
         _apply_run_bounds(cfg_m, run_dir=run_dir, ckpt=ckpt)
-        try: cfg_m.MODEL.CONTEXT_ENCODER.VIDEO_MODE=mode; cfg_m.MODEL.CONTEXT_ENCODER.USE_VIDEO=(mode!='off')
+        try:
+            cfg_m.MODEL.CONTEXT_ENCODER.VIDEO_MODE=mode
+            cfg_m.MODEL.CONTEXT_ENCODER.USE_VIDEO=(mode!='off')
+            cfg_m.MODEL.CONTEXT_ENCODER.VIDEO_FEATURES_ROOT=args.video_features_root
         except: pass
         ac=_resolve_dataset_agents(ckpt,cfg_m,batch,ds_ref)
         force_set_agents(cfg_m,ac)
@@ -860,7 +1398,7 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
                 gtm = gtm.reshape(-1, 2)
             if btm.ndim == 3 and btm.shape[-1] == 2:
                 pass  # [A,F,2]
-            bundles[mode]={'preds':pm,'best':np.asarray(btm).reshape(-1,2),'gt':np.asarray(gtm).reshape(-1,2),'ade':float(np.asarray(ade_min).reshape(())), 'batch': batch_m or batch, 'ds': ds_m}
+            bundles[mode]={'preds':pm,'best':np.asarray(btm).reshape(-1,2),'gt':np.asarray(gtm).reshape(-1,2),'ade':float(np.asarray(ade_min).reshape(())), 'batch': batch_m or batch, 'ds': ds_m, 'ckpt': ckpt, 'run_dir': run_dir}
             del model,denoiser; torch.cuda.empty_cache(); gc.collect()
         except Exception as e:
             traceback.print_exc(); print(f'  {mode} err: {e}')
@@ -883,6 +1421,51 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
         c1=world_to_pix_native(ds_ref,np.array([[xlimw[0],ylimw[0]],[xlimw[1],ylimw[0]],[xlimw[1],ylimw[1]],[xlimw[0],ylimw[1]]]),scene)
         if c1 is not None and np.isfinite(c1).all(): cx0,cx1=np.min(c1[:,0]),np.max(c1[:,0]); cy0,cy1=np.min(c1[:,1]),np.max(c1[:,1]); xlimp=(cx0,cx1); ylimp=(cy1,cy0)
     
+    width = int(bg.shape[1]) if bg is not None else None
+    height = int(bg.shape[0]) if bg is not None else None
+    obs_last_world = np.asarray(obs_xy, dtype=float)[..., -1, :2]
+    if obs_last_world.ndim > 1:
+        obs_last_world = obs_last_world[0]
+    verification = {
+        "scene": scene,
+        "window_idx": int(chosen_bi),
+        "anchor_frame": int(anchor_fid),
+        "background_shape": [height, width] if bg is not None else None,
+        "video_features_root": args.video_features_root,
+        "selected_agent": 0,
+        "selected_agent_id": int(selection_info["agent_id"]) if selection_info else None,
+        "selection_rule": selection_info["rule"] if selection_info else "first 500 test windows by dataset order, skip off-only windows, choose the first window where off/static/full checkpoints all exist",
+        "selection": dict(selection_info) if selection_info else None,
+        "layout": "off | static | full | Grad-CAM",
+        "axes": {
+            "extent": [0, width, height, 0] if bg is not None else None,
+            "unit": "pixels",
+            "x": "x [px]",
+            "y": "y [px]",
+        },
+        "gradcam": {"generated": False, "status": "pending"},
+        "observed_last_world": [float(v) for v in obs_last_world],
+        "modes": {},
+    }
+    try:
+        verification["start_frame"] = int(
+            _sample_start_frame_ids(ds_ref, batch, chosen_bi)
+        )
+    except Exception:
+        verification["start_frame"] = None
+    if bg is not None:
+        try:
+            verification["observed_anchor"] = _anchor_overlay_metric(
+                data_dir,
+                scene,
+                anchor_fid,
+                np.asarray(obs_last_world, dtype=float).reshape(1, 2),
+                ds_ref,
+                bg.shape,
+            )
+        except Exception:
+            verification["observed_anchor_error"] = traceback.format_exc()
+
     order=[v for v in VARIANTS if v in bundles_list]
     fig,axes=plt.subplots(1,4,figsize=(22.0,5.6))
     extent=None
@@ -924,13 +1507,62 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
         gt_p=ensure_2d_coords(gt_p)
         if obs_p is not None and gt_p is not None and best_p is not None:
             assert_pixel_frame_alignment(obs_p, gt_p, best_p)
+        mode_metrics = {
+            "ade_min_m": float(b["ade"]),
+            "checkpoint": b.get("ckpt"),
+            "run_dir": b.get("run_dir"),
+            "observed": _path_pixel_metrics(obs_p, width, height),
+            "predicted_best": _path_pixel_metrics(best_p, width, height),
+            "ground_truth": _path_pixel_metrics(gt_p, width, height),
+        }
+        if (
+            obs_p is not None
+            and best_p is not None
+            and gt_p is not None
+            and len(obs_p)
+            and len(best_p)
+            and len(gt_p)
+        ):
+            obs_last = np.asarray(obs_p, dtype=float)[-1]
+            pred_first = np.asarray(best_p, dtype=float)[0]
+            gt_first = np.asarray(gt_p, dtype=float)[0]
+            n = min(len(best_p), len(gt_p))
+            pred_gt = np.linalg.norm(
+                np.asarray(best_p, dtype=float)[:n]
+                - np.asarray(gt_p, dtype=float)[:n],
+                axis=1,
+            )
+            mode_metrics.update(
+                {
+                    "pred_anchor_gap_px": float(
+                        np.linalg.norm(pred_first - obs_last)
+                    ),
+                    "gt_anchor_gap_px": float(np.linalg.norm(gt_first - obs_last)),
+                    "pred_gt_start_gap_px": float(
+                        np.linalg.norm(pred_first - gt_first)
+                    ),
+                    "pred_gt_ade_px": float(pred_gt.mean()),
+                    "pred_gt_fde_px": float(pred_gt[-1]),
+                    "pred_path_length_px": float(
+                        np.linalg.norm(
+                            np.diff(np.asarray(best_p, dtype=float), axis=0), axis=1
+                        ).sum()
+                    ),
+                    "gt_path_length_px": float(
+                        np.linalg.norm(
+                            np.diff(np.asarray(gt_p, dtype=float), axis=0), axis=1
+                        ).sum()
+                    ),
+                }
+            )
+        verification["modes"][variant] = mode_metrics
         if gt_p is not None and np.isfinite(gt_p).all() and gt_p.shape[0]>1: ax.plot(gt_p[:,0],gt_p[:,1],color='green',linewidth=1.8,marker='o',markersize=3,zorder=4)
         if bg is not None:
-            ax.set_xlim(0, w); ax.set_ylim(h, 0)
+            _finalize_panel(ax, w, h)
         else:
             ax.set_xlim(*xlimp); ax.set_ylim(*ylimp)
+            ax.set_xlabel('x [px]'); ax.set_ylabel('y [px]'); ax.tick_params(labelsize=8)
         ax.set_title(f"{PANEL_TITLES[variant]}\nADE$_{{min}}$ = {b['ade']:.2f}",fontsize=11)
-        ax.set_xlabel('x [px]'); ax.set_ylabel('y [px]'); ax.tick_params(labelsize=8)
         try:
             _draw_agent_crops(ax, ((bundles_list.get('full') or {}).get('batch') or batch).get('agent_crops'))
         except Exception:
@@ -939,19 +1571,18 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
     ax=axes[3]
     cam_overlay_done=False
     gcam_err=None
+    den_f=None
+    cfg_f=None
+    ds_full=None
     if bg is not None and _HAS_GCAM and ds_ref is not None:
         try:
-            import torchvision
             from PIL import Image
-            from torchvision import transforms
 
-            # load backbone
-            backbone, dim, preprocess = _make_backbone('resnet18', pretrained=True, device=device)
+            backbone, dim, preprocess = _make_backbone('resnet18', pretrained=True, device=device, preprocess_profile=args.preprocess_profile)
             backbone.eval()
-            # load observed frames directly from video.avi at scene annotation step
             gcam_ds = (bundles_list.get('full') or {}).get('ds') or ds_ref
             gcam_batch = (bundles_list.get('full') or {}).get('batch') or batch
-            bidx = locals().get('chosen_bi', args.batch_idx)
+            bidx = int(chosen_bi)
             try:
                 if isinstance(gcam_batch, dict) and 'index' in gcam_batch:
                     idx_v = gcam_batch['index']
@@ -971,60 +1602,102 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
                 img_rgb = _decode_scene_frame(data_dir, scene, fid)
                 frames_rgb_list.append(img_rgb)
                 pil=Image.fromarray(img_rgb); frames_t_list.append(preprocess(pil))
-            if frames_t_list:
-                frames_t=torch.stack(frames_t_list,0).to(device)
-                # get ckpt for full (instantiate with checkpoint/run config to match embedding dims)
-                ckpt_f,run_f=find_checkpoint(scene,'full',args.cor_fm_root,args.ckpt_dir)
-                if ckpt_f:
-                    cfg_f=Config(load_run_config(run_f,args.cfg),f'gcam_{scene}')
-                    cfg_f.device=device
-                    _apply_run_bounds(cfg_f, run_dir=run_f, ckpt=ckpt_f)
-                    try: cfg_f.MODEL.CONTEXT_ENCODER.VIDEO_MODE='full'; cfg_f.MODEL.CONTEXT_ENCODER.USE_VIDEO=True
-                    except: pass
-                    ds_full = gcam_ds; ac_f=_resolve_dataset_agents(ckpt_f,cfg_f,gcam_batch,ds_full)
-                    force_set_agents(cfg_f,ac_f)
-                    model_f=ETHMotionTransformer(model_config=cfg_f.MODEL,logger=NullLogger(),config=cfg_f)
-                    den_f=FlowMatcher(cfg_f,model_f,logger=NullLogger())
-                    den_f=load_ckpt_flexible(ckpt_f,den_f).to(device).eval()
-                for p in den_f.parameters(): p.requires_grad_(False)
-                gcam_batch = (bundles_list.get('full') or {}).get('batch') or batch; x_gc={k:v.to(device) for k,v in gcam_batch.items() if k in ['past_traj_original_scale','fut_traj','agent_mask','z_video_global']}
-                # ensure z_video_global present for gradcam if expected
-                if 'z_video_global' not in x_gc and getattr(ds_full,'z_video_global',None) is not None:
-                    try:
-                        bidx_cand = locals().get('chosen_bi', args.batch_idx)
-                        x_gc['z_video_global'] = ds_full.z_video_global[bidx_cand:bidx_cand+1].to(device)
-                    except Exception:
-                        traceback.print_exc()
-                gcam_batch = (bundles_list.get('full') or {}).get('batch') or batch; gt_gc=gcam_batch['fut_traj_original_scale'].to(device).float()
-                res_gc=gradcam_pass(backbone,den_f,cfg_f,x_gc,frames_t,gt_gc,cfg_f.future_frames,device,args.seed)
-                cam=res_gc['cam']
-                if cam is not None and len(cam)>0 and len(frames_rgb_list)>0:
-                    cam2d=cam[-1]
-                    H,W=frames_rgb_list[-1].shape[:2]
-                    cam_up=cv2.resize(cam2d,(W,H),interpolation=cv2.INTER_LINEAR)
-                    heat_rgb,_=_apply_jet(cam_up,0.4)
-                    base=frames_rgb_list[-1].astype(np.float32)/255.0
-                    overlay=(1-0.4)*base+0.4*heat_rgb
-                    overlay=np.clip(overlay*255,0,255).astype(np.uint8)
-                    hbg,wbg=overlay.shape[:2]
-                    extent=(0,wbg,hbg,0)
-                    ax.imshow(overlay,extent=extent,origin='upper',zorder=0,aspect='equal',interpolation='bilinear')
-                    cam_overlay_done=True
-                    # draw trajs
-                    fb=bundles_list.get('full') or list(bundles_list.values())[0]
-                    obs_p=world_to_pix_native(ds_ref,fb['obs'],scene,target_res=(w,h) if 'w' in locals() and bg is not None else None); obs_p=ensure_2d_coords(obs_p)
-                    if obs_p is not None and np.isfinite(obs_p).all(): ax.plot(obs_p[:,0],obs_p[:,1],'--',color='black',linewidth=1.6,marker='o',markersize=3,zorder=4)
-                    gt_p=world_to_pix_native(ds_ref,fb['gt'],scene,target_res=(w,h) if 'w' in locals() and bg is not None else None); gt_p=ensure_2d_coords(gt_p)
-                    if gt_p is not None and np.isfinite(gt_p).all(): ax.plot(gt_p[:,0],gt_p[:,1],color='lime',linewidth=1.8,marker='o',markersize=3,zorder=4)
-                    best_p=world_to_pix_native(ds_ref,fb['best'],scene,target_res=(w,h) if 'w' in locals() and bg is not None else None); best_p=ensure_2d_coords(best_p)
-                    if best_p is not None and np.isfinite(best_p).all(): ax.plot(best_p[:,0],best_p[:,1],color='white',linewidth=1.8,alpha=0.95,linestyle='--',zorder=5)
-                    ax.set_xlim(*xlimp); ax.set_ylim(*ylimp)
-                    ax.set_title(f"Grad-CAM (full)\nanchor frame",fontsize=11)
-                    ax.set_xlabel('x [px]'); ax.set_ylabel('y [px]'); ax.tick_params(labelsize=8)
-                    try:
-                        _draw_agent_crops(ax, ((bundles_list.get('full') or {}).get('batch') or batch).get('agent_crops'))
-                    except Exception:
-                        traceback.print_exc()
+            if not frames_t_list:
+                raise RuntimeError("Grad-CAM received no observed frames")
+            frames_t=torch.stack(frames_t_list,0).to(device)
+            ckpt_f,run_f=find_checkpoint(scene,'full',args.cor_fm_root,args.ckpt_dir)
+            if not ckpt_f:
+                raise RuntimeError("Grad-CAM requires the full checkpoint")
+            cfg_f=Config(load_run_config(run_f,args.cfg),f'gcam_{scene}')
+            cfg_f.device=device
+            _apply_run_bounds(cfg_f, run_dir=run_f, ckpt=ckpt_f)
+            try:
+                cfg_f.MODEL.CONTEXT_ENCODER.VIDEO_MODE='full'
+                cfg_f.MODEL.CONTEXT_ENCODER.USE_VIDEO=True
+                cfg_f.MODEL.CONTEXT_ENCODER.VIDEO_FEATURES_ROOT=args.video_features_root
+            except: pass
+            ds_full = gcam_ds; ac_f=_resolve_dataset_agents(ckpt_f,cfg_f,gcam_batch,ds_full)
+            force_set_agents(cfg_f,ac_f)
+            model_f=ETHMotionTransformer(model_config=cfg_f.MODEL,logger=NullLogger(),config=cfg_f)
+            den_f=FlowMatcher(cfg_f,model_f,logger=NullLogger())
+            den_f=load_ckpt_flexible(ckpt_f,den_f).to(device).eval()
+            for p in den_f.parameters(): p.requires_grad_(False)
+            gcam_batch = (bundles_list.get('full') or {}).get('batch') or batch; x_gc={k:v.to(device) for k,v in gcam_batch.items() if k in ['past_traj_original_scale','fut_traj','agent_mask','z_video_global']}
+            if 'z_video_global' not in x_gc and getattr(ds_full,'z_video_global',None) is not None:
+                x_gc['z_video_global'] = ds_full.z_video_global[bidx:bidx+1].to(device)
+            gcam_batch = (bundles_list.get('full') or {}).get('batch') or batch; gt_gc=gcam_batch['fut_traj_original_scale'].to(device).float()
+            res_gc=gradcam_pass(backbone,den_f,cfg_f,x_gc,frames_t,gt_gc,cfg_f.future_frames,device,args.seed)
+            cam=res_gc['cam']
+            if cam is None or len(cam)==0 or not frames_rgb_list:
+                raise RuntimeError("Grad-CAM produced no activation map")
+            overlay, gcam_geom = _gradcam_native_overlay(frames_rgb_list[-1], cam[-1], preprocess, 0.4)
+            if bg is not None and overlay.shape[:2] != bg.shape[:2]:
+                raise AssertionError(
+                    f"Grad-CAM overlay shape {overlay.shape[:2]} != background {bg.shape[:2]}"
+                )
+            hbg,wbg=overlay.shape[:2]
+            extent=(0,wbg,hbg,0)
+            ax.imshow(overlay,extent=extent,origin='upper',zorder=0,aspect='equal',interpolation='bilinear')
+            cam_overlay_done=True
+            cam_last = np.asarray(cam[-1], dtype=np.float32)
+            cam_finite = cam_last[np.isfinite(cam_last)]
+            cam_max = float(cam_finite.max()) if cam_finite.size else 0.0
+            if cam_finite.size:
+                cam_stats = {
+                    "min": float(cam_finite.min()),
+                    "max": cam_max,
+                    "mean": float(cam_finite.mean()),
+                    "std": float(cam_finite.std()),
+                    "p95": float(np.percentile(cam_finite, 95)),
+                    "p99": float(np.percentile(cam_finite, 99)),
+                    "frac_zero": float(np.mean(np.isclose(cam_finite, 0.0))),
+                    "peak_frac": float(np.mean(cam_finite >= 0.95 * cam_max)) if cam_max > 0.0 else 0.0,
+                }
+            else:
+                cam_stats = {
+                    "min": 0.0,
+                    "max": 0.0,
+                    "mean": 0.0,
+                    "std": 0.0,
+                    "p95": 0.0,
+                    "p99": 0.0,
+                    "frac_zero": 1.0,
+                    "peak_frac": 0.0,
+                }
+            alpha_arr = np.asarray(res_gc.get("alphas", []), dtype=np.float32)
+            alpha_abs = np.abs(alpha_arr[np.isfinite(alpha_arr)])
+            alpha_stats = {
+                "abs_mean": float(alpha_abs.mean()) if alpha_abs.size else 0.0,
+                "abs_max": float(alpha_abs.max()) if alpha_abs.size else 0.0,
+                "frac_near_zero": float(np.mean(alpha_abs < 1e-6)) if alpha_abs.size else 1.0,
+            }
+            verification["gradcam"] = {
+                "generated": True,
+                "status": "ok",
+                "panel": 4,
+                "overlay_shape": [int(hbg), int(wbg)],
+                "extent": [float(v) for v in extent],
+                "cam_shape": [int(v) for v in np.asarray(cam).shape],
+                "score": float(res_gc.get("score", float("nan"))),
+                "best_idx": int(res_gc.get("best_idx", -1)),
+                "normalization": "per-frame spatial min-max after ReLU(alpha * A)",
+                "cam_stats": cam_stats,
+                "alpha_stats": alpha_stats,
+                "geometry": gcam_geom,
+            }
+            fb=bundles_list.get('full') or list(bundles_list.values())[0]
+            obs_p=world_to_pix_native(ds_ref,fb['obs'],scene,target_res=(wbg,hbg)); obs_p=ensure_2d_coords(obs_p)
+            if obs_p is not None and np.isfinite(obs_p).all(): ax.plot(obs_p[:,0],obs_p[:,1],'--',color='black',linewidth=1.6,marker='o',markersize=3,zorder=4)
+            gt_p=world_to_pix_native(ds_ref,fb['gt'],scene,target_res=(wbg,hbg)); gt_p=ensure_2d_coords(gt_p)
+            if gt_p is not None and np.isfinite(gt_p).all(): ax.plot(gt_p[:,0],gt_p[:,1],color='green',linewidth=1.8,marker='o',markersize=3,zorder=4)
+            best_p=world_to_pix_native(ds_ref,fb['best'],scene,target_res=(wbg,hbg)); best_p=ensure_2d_coords(best_p)
+            if best_p is not None and np.isfinite(best_p).all(): ax.plot(best_p[:,0],best_p[:,1],color=PRED_COLOR,linewidth=1.8,alpha=0.95,linestyle='--',zorder=5)
+            _finalize_panel(ax,wbg,hbg)
+            ax.set_title(f"Grad-CAM (full)\nJET overlay, alpha=0.4",fontsize=11)
+            try:
+                _draw_agent_crops(ax, ((bundles_list.get('full') or {}).get('batch') or batch).get('agent_crops'))
+            except Exception:
+                traceback.print_exc()
         except Exception as e:
             gcam_err = e
             traceback.print_exc()
@@ -1032,20 +1705,62 @@ def render_scene_eth(scene,args,out_dir,data_dir,device):
     if cam_overlay_done:
         pass
     else:
+        verification["gradcam"] = {
+            "generated": False,
+            "status": "failed" if gcam_err is not None else "unavailable",
+            "error": str(gcam_err) if gcam_err is not None else None,
+        }
         if bg is not None:
             ax.imshow(bg,extent=extent,origin='upper',zorder=0,aspect='equal',interpolation='bilinear',alpha=0.3)
-        err_msg = f"Grad-CAM FAILED\n{gcam_err}" if 'gcam_err' in locals() and gcam_err is not None else "Grad-CAM unavailable"
+            _finalize_panel(ax,w,h)
+        else:
+            ax.set_xlim(*xlimp); ax.set_ylim(*ylimp)
+            ax.set_xlabel('x [px]'); ax.set_ylabel('y [px]'); ax.tick_params(labelsize=8)
+        err_msg = f"Grad-CAM FAILED\n{gcam_err}" if gcam_err is not None else "Grad-CAM unavailable"
         ax.text(0.5,0.5,err_msg,ha='center',va='center',fontsize=8,color='red',transform=ax.transAxes,wrap=True)
-        ax.set_xlim(*xlimp); ax.set_ylim(*ylimp)
-        ax.set_title(f"Grad-CAM (full)",fontsize=11)
-        ax.set_xlabel('x [px]'); ax.set_ylabel('y [px]'); ax.tick_params(labelsize=8)
-    fig.suptitle(f'ETH/UCY synchronized comparison | {scene.upper()} | window idx {args.batch_idx}',fontsize=13)
+        ax.set_title("Grad-CAM (full)",fontsize=11)
+    fig.suptitle(f'ETH/UCY synchronized comparison | {scene.upper()} | window idx {args.batch_idx}',fontsize=13,y=0.975)
     fig.legend(handles=_legend_handles(),loc='lower center',ncol=4,frameon=False,fontsize=10,bbox_to_anchor=(0.5,0.0))
-    fig.tight_layout(rect=(0,0.06,1,0.94))
+    fig.subplots_adjust(left=0.035,right=0.985,bottom=0.14,top=0.84,wspace=0.06)
+    panel_modes = list(order) + ["Grad-CAM"]
+    panel_geometry=[]
+    for index, ax in enumerate(axes):
+        panel_geometry.append({
+            "index": int(index + 1),
+            "mode": panel_modes[index] if index < len(panel_modes) else None,
+            "extent": [float(v) for v in extent] if extent is not None else None,
+            "xlim": [float(v) for v in ax.get_xlim()],
+            "ylim": [float(v) for v in ax.get_ylim()],
+            "box_aspect": float(ax.get_box_aspect()) if ax.get_box_aspect() is not None else None,
+            "xlabel": str(ax.get_xlabel()),
+            "ylabel": str(ax.get_ylabel()),
+        })
+    verification["panel_geometry"] = panel_geometry
+    verification["panels"] = [
+        {
+            "index": int(index + 1),
+            "mode": panel_modes[index] if index < len(panel_modes) else None,
+            "ade_min_m": verification["modes"][panel_modes[index]]["ade_min_m"]
+            if index < len(panel_modes) and panel_modes[index] in verification["modes"]
+            else None,
+        }
+        for index in range(4)
+    ]
+    verification["per_panel_ade_m"] = {
+        mode: verification["modes"][mode]["ade_min_m"]
+        for mode in VARIANTS
+        if mode in verification["modes"]
+    }
     out_dir.mkdir(parents=True,exist_ok=True)
-    save_path=out_dir/f'{scene}_synchronized_comparison.png'
-    fig.savefig(save_path,dpi=300,bbox_inches='tight'); plt.close(fig)
+    output_stem = str(getattr(args, "output_stem", "") or f'{scene}_synchronized_comparison')
+    save_path=out_dir/f'{output_stem}.png'
+    fig.savefig(save_path,dpi=300,bbox_inches=None); plt.close(fig)
     print(f'  saved {save_path}')
+    verification_path=out_dir/f'{output_stem}.json'
+    verification["output_files"] = {"png": str(save_path), "json": str(verification_path)}
+    _write_verification(verification_path, verification)
+    print(f'  saved {verification_path}')
+    return verification
 
 def main():
     p=argparse.ArgumentParser()
@@ -1053,11 +1768,25 @@ def main():
     p.add_argument('--ckpt-dir',default='results_eth_ucy/loso_full_matrix/checkpoints')
     p.add_argument('--cor-fm-root',default='results_eth_ucy/cor_fm')
     p.add_argument('--data-dir',default='/home/efrei_stage/Desktop/tu-clausthal/datasets')
+    p.add_argument('--video-features-root',default='features/resnet18')
     p.add_argument('--out-dir',default='results_eth_ucy/synchronized_comparisons')
     p.add_argument('--scenes',nargs='+',default=list(SCENES))
     p.add_argument('--batch-idx',type=int,default=0)
+    p.add_argument('--metrics-csv',default='eth_ucy_outputs/metrics/per_agent_metrics.csv')
+    p.add_argument('--selection-rule',choices=['best_full_gain_over_static_and_off'],default='best_full_gain_over_static_and_off')
+    p.add_argument('--min-observed-path-m',type=float,default=0.75)
+    p.add_argument('--min-future-path-m',type=float,default=2.0)
+    p.add_argument('--window-id',type=int,default=None)
+    p.add_argument('--top-k-candidates',type=int,default=1)
+    p.add_argument('--rank-idx',type=int,default=None)
+    p.add_argument('--min-window-sep',type=int,default=5)
+    p.add_argument('--output-stem',default=None)
+    p.add_argument('--top5-summary-csv',default='top5_candidate_summary.csv')
+    p.add_argument('--require-gradcam',action='store_true')
+    p.add_argument('--preprocess-profile',default='full_frame',choices=['centercrop','full_frame'],
+                   help='Spatial preprocessing used for Grad-CAM (match the feature cache).')
     p.add_argument('--device',default='cuda' if torch.cuda.is_available() else 'cpu')
-    p.add_argument('--seed',type=int,default=1234)
+    p.add_argument('--seed',type=int,default=42)
     p.add_argument(
         '--dry-run',
         action='store_true',
@@ -1072,7 +1801,31 @@ def main():
             "No repo-internal fallback is used."
         )
     out_dir=Path(args.out_dir)
-    for scene in args.scenes: render_scene_eth(scene,args,out_dir,data_dir,args.device)
+    summary_rows = []
+    for scene in args.scenes:
+        scene_args=argparse.Namespace(**vars(args))
+        result=render_scene_eth(scene,scene_args,out_dir,data_dir,scene_args.device)
+        if isinstance(result,list):
+            for item in result:
+                verification=item["verification"]
+                output_files=verification.get("output_files", {})
+                summary_rows.append(_summary_row(
+                    item["scene"],
+                    item["gallery_rank"],
+                    item["candidate"],
+                    verification,
+                    output_files.get("png", ""),
+                    output_files.get("json", ""),
+                    item["attempts"],
+                ))
+    if summary_rows:
+        summary_path=out_dir/args.top5_summary_csv
+        summary_path.parent.mkdir(parents=True,exist_ok=True)
+        with summary_path.open("w",encoding="utf-8",newline="") as fh:
+            writer=csv.DictWriter(fh,fieldnames=list(summary_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(summary_rows)
+        print(f'Saved {summary_path}')
     print('Done.')
 
 if __name__=='__main__': main()

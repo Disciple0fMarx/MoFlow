@@ -105,6 +105,12 @@ def main() -> None:
     p.add_argument("--device", default=None)
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument(
+        "--preprocess-profile",
+        default="centercrop",
+        choices=["centercrop", "full_frame"],
+        help="Spatial preprocessing for ResNet-18 (default: historical CenterCrop).",
+    )
+    p.add_argument(
         "--purge",
         action="store_true",
         help="Delete the selected scenes' .npy/.manifest.parquet before rebuilding.",
@@ -162,6 +168,7 @@ def main() -> None:
             device=args.device,
             batch_size=args.batch_size,
             frame_ids=ids_map[scene],
+            preprocess_profile=args.preprocess_profile,
         )
         report = verify_cache(out_dir, scene, ids_map[scene])
         report["encoded"] = int(n)

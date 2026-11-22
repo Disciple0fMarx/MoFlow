@@ -117,6 +117,7 @@ def build_scene(
     device: str | None,
     batch_size: int,
     frame_ids: list[int] | None = None,
+    preprocess_profile: str = "centercrop",
 ) -> tuple[int, int]:
     out_dir = out_dir.resolve()
     # Cache output is allowed in repo (features/resnet18); ensure we don't write dataset assets elsewhere.
@@ -129,7 +130,7 @@ def build_scene(
     step = int(stride) if stride is not None else annotation_step(scene)
     if keep_ids is None and step <= 0:
         raise ValueError(f"stride must be positive for scene={scene}, got {step}")
-    model, dim, preprocess = build_backbone("resnet18")
+    model, dim, preprocess = build_backbone("resnet18", preprocess_profile)
     dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
     model = model.to(dev).eval()
 
@@ -218,6 +219,12 @@ def main() -> None:
     )
     p.add_argument("--device", default=None)
     p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument(
+        "--preprocess-profile",
+        default="centercrop",
+        choices=["centercrop", "full_frame"],
+        help="Spatial preprocessing for ResNet-18 (default: historical CenterCrop).",
+    )
     args = p.parse_args()
 
     out_dir = Path(args.out).resolve()
@@ -254,6 +261,7 @@ def main() -> None:
             device=args.device,
             batch_size=args.batch_size,
             frame_ids=ids,
+            preprocess_profile=args.preprocess_profile,
         )
         print(f"[ethucy-features] {scene}: {n} frames x {dim} -> {out_dir}", flush=True)
 

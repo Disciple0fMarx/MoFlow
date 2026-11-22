@@ -56,6 +56,7 @@ def _make_backbone(
     name: str = "resnet18",
     pretrained: bool = True,
     device: str = "cpu",
+    preprocess_profile: str = "centercrop",
 ) -> tuple[nn.Module, int, Callable]:
     import torchvision
     from torchvision import transforms
@@ -76,14 +77,21 @@ def _make_backbone(
     m.eval()
     for p in m.parameters():
         p.requires_grad_(False)
-    preprocess = transforms.Compose(
-        [
-            transforms.Resize(256),
-            transforms.CenterCrop(224),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        ]
-    )
+    common = [
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+    ]
+    if preprocess_profile == "centercrop":
+        preprocess = transforms.Compose(
+            [transforms.Resize(256), transforms.CenterCrop(224), *common]
+        )
+    elif preprocess_profile == "full_frame":
+        preprocess = transforms.Compose([transforms.Resize(224), *common])
+    else:
+        raise ValueError(
+            f"Unknown preprocess profile '{preprocess_profile}'. "
+            "Supported: 'centercrop', 'full_frame'."
+        )
     m = m.to(device)
     return m, dim, preprocess
 

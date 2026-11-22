@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from PIL import Image
 import pytest
 import torch
 
@@ -320,6 +321,32 @@ def test_best_of_k_keeps_ground_truth_raw_and_unnormalizes_predictions():
     assert not torch.allclose(gt_out[0], double_unnorm)
 
 
+def test_best_of_k_anchors_relative_future_to_last_observed_world():
+    from tools.generate_synchronized_comparisons_eth_ucy import best_of_k_eth
+
+    cfg = SimpleNamespace(
+        future_frames=12,
+        past_traj_min=TRAIN_BOUNDS.past_traj_min,
+        past_traj_max=TRAIN_BOUNDS.past_traj_max,
+        fut_traj_min=TRAIN_BOUNDS.fut_traj_min,
+        fut_traj_max=TRAIN_BOUNDS.fut_traj_max,
+    )
+    gt_rel = torch.linspace(-2.0, 3.0, 24, dtype=torch.float32).reshape(1, 1, 12, 2)
+    pred_norm = normalize_min_max(
+        gt_rel, cfg.fut_traj_min, cfg.fut_traj_max, -1, 1
+    ).unsqueeze(0)
+    init_pos = np.array([[10.0, 20.0]], dtype=np.float32)
+    anchor = torch.tensor(init_pos[0], dtype=torch.float32)
+
+    _, _, pred_out, gt_out = best_of_k_eth(pred_norm, gt_rel, cfg, init_pos=init_pos)
+    expected_pred = unnormalize_min_max(
+        pred_norm, cfg.fut_traj_min, cfg.fut_traj_max, -1, 1
+    )[0]
+
+    assert torch.allclose(gt_out[0], gt_rel[0] + anchor, atol=1e-6)
+    assert torch.allclose(pred_out, expected_pred + anchor, atol=1e-6)
+
+
 def test_bounds_are_strict_when_missing():
     with pytest.raises(NormBoundsError):
         bounds_from_cfg(SimpleNamespace(past_traj_min=0.0))
@@ -449,3 +476,66 @@ def test_scene_video_path_requires_native_avi(strict_root):
     assert resolved.is_file()
     with pytest.raises(FileNotFoundError):
         scene_video_path(strict_root / "missing_root", "zara1")
+
+
+def test_full_frame_preprocess_preserves_aspect_ratio():
+    from video_encoder.backbones import build_preprocess
+
+    preprocess = build_preprocess("full_frame")
+    for width, height in SCENE_RESOLUTIONS.values():
+        image = np.zeros((height, width, 3), dtype=np.uint8)
+        tensor = preprocess(Image.fromarray(image))
+        expected_width = int(224 * width / height)
+        assert tensor.shape == (3, 224, expected_width)
+        assert torch.isfinite(tensor).all()
+
+
+def test_centercrop_preprocess_is_unchanged():
+    from video_encoder.backbones import build_preprocess
+
+    preprocess = build_preprocess("centercrop")
+    tensor = preprocess(Image.fromarray(np.zeros((480, 640, 3), dtype=np.uint8)))
+    assert tensor.shape == (3, 224, 224)
+    with pytest.raises(ValueError):
+        build_preprocess("unknown")
+
+
+def test_full_frame_backbone_returns_512d_features():
+    from video_encoder.backbones import build_backbone
+
+    model, dim, preprocess = build_backbone("resnet18", "full_frame")
+    model = model.eval()
+    images = torch.stack(
+        [
+            preprocess(Image.fromarray(np.full((480, 640, 3), i * 20, dtype=np.uint8)))
+            for i in range(2)
+        ]
+    )
+    with torch.no_grad():
+        features = model(images)
+    assert dim == 512
+    assert features.shape == (2, 512)
+    assert torch.isfinite(features).all()
+
+
+def test_full_frame_gradcam_overlay_spans_native_frame():
+    from PIL import Image as PILImage
+
+    from tools.generate_synchronized_comparisons_eth_ucy import (
+        _gradcam_native_overlay,
+    )
+    from tools.gradcam_eth import _make_backbone
+
+    _, _, preprocess = _make_backbone(
+        "resnet18", pretrained=False, device="cpu", preprocess_profile="full_frame"
+    )
+    frame = np.full((480, 640, 3), 128, dtype=np.uint8)
+    cam = np.linspace(0.0, 1.0, 7 * 10, dtype=np.float32).reshape(7, 10)
+    overlay, geometry = _gradcam_native_overlay(frame, cam, preprocess, alpha=0.4)
+
+    assert overlay.shape == frame.shape
+    assert geometry["preprocess_profile"] == "full_frame"
+    assert geometry["inverse_rect_xyxy_native"] == [0, 0, 640, 480]
+    assert geometry["center_crop_size"] is None
+    assert not np.array_equal(overlay, frame)
+

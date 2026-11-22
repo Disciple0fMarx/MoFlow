@@ -1,5 +1,11 @@
 results*/
 
+# Generated experiment artifacts (rebuilt locally by the remote pipeline)
+archive_centercrop/
+features/
+eth_ucy_outputs/
+*.pt
+
 # Python-specific
 __pycache__/
 *.py[cod]
