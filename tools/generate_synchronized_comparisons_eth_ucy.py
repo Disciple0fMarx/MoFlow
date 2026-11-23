@@ -67,7 +67,8 @@ from utils.eth_ucy_geometry import (annotation_step,
                                     video_index_for_frame)
 from utils.eth_ucy_geometry import world_to_pixel as geo_world_to_pixel
 from utils.norm_bounds import (NormBoundsError, apply_bounds_to_cfg,
-                               bounds_from_cfg, load_norm_bounds_from_run,
+                               bounds_from_cfg, load_norm_bounds_from_file,
+                               load_norm_bounds_from_run,
                                resolve_run_dir_from_checkpoint)
 from utils.normalization import unnormalize_min_max
 from utils.video_reader import get_video_reader
@@ -124,16 +125,54 @@ def force_set_agents(cfg_m, agents):
         except: pass
 
 def _apply_run_bounds(cfg, run_dir=None, ckpt=None):
-    """Load exact training bounds from a run artifact onto ``cfg`` (strict)."""
-    target = run_dir or (resolve_run_dir_from_checkpoint(ckpt) if ckpt else None)
-    if target is None:
+    """Load exact training bounds from a run artifact onto ``cfg`` (strict).
+
+    Resolution order:
+      1. a real training run directory (``norm_bounds.json`` / run YAML);
+      2. a flat sidecar ``<ckpt_stem>_norm_bounds.json`` next to a copied
+         checkpoint (used when the ``.run_dir`` marker is stale/missing);
+      3. the checkpoint's parent run directory.
+    Never falls back to ``[-1, 1]``.
+    """
+    if run_dir is not None and Path(run_dir).is_dir():
+        bounds = load_norm_bounds_from_run(run_dir)
+    elif ckpt is not None:
+        sidecar = Path(ckpt).with_name(f"{Path(ckpt).stem}_norm_bounds.json")
+        if sidecar.is_file():
+            bounds = load_norm_bounds_from_file(sidecar)
+        else:
+            bounds = load_norm_bounds_from_run(resolve_run_dir_from_checkpoint(ckpt))
+    else:
         raise NormBoundsError(
             "Cannot locate a training run directory for normalization bounds. "
-            "Pass a checkpoint inside a run dir or provide --norm-bounds-dir."
+            "Pass a checkpoint inside a run dir or provide a "
+            "<ckpt_stem>_norm_bounds.json sidecar."
         )
-    bounds = load_norm_bounds_from_run(target)
     apply_bounds_to_cfg(cfg, bounds)
     return bounds
+
+
+# FM keys that fm_eth.py stamps into the run YAML from its argparse defaults.
+# With flat copied checkpoints (no local run directory) only the base cfg YAML
+# is available and these keys are absent, so FlowMatcher.model_predictions
+# raises AttributeError.  Fill them with the exact training defaults; values
+# already present in a run config always take precedence.
+_FM_TRAIN_DEFAULTS = {
+    'fm_wrapper': 'direct',
+    'fm_rew_sqrt': False,
+    'fm_in_scaling': False,
+    'tied_noise': False,
+    'logit_norm_mean': -0.5,
+    'logit_norm_std': 1.5,
+}
+
+
+def _ensure_fm_defaults(cfg):
+    """Fill training-stamped FM keys missing from a base-only config."""
+    for key, value in _FM_TRAIN_DEFAULTS.items():
+        if cfg.get(key, None) is None:
+            setattr(cfg, key, value)
+    return cfg
 
 def load_ckpt_flexible(ckpt_path, model):
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -1345,6 +1384,7 @@ def _render_scene_one(scene,args,out_dir,data_dir,device,chosen_bi=None,selectio
         if not ckpt: print(f'  SKIP {scene}/{mode} missing'); continue
         # Build config from the run that produced this checkpoint so embedding shapes match natively.
         cfg_path=load_run_config(run_dir,args.cfg); cfg_m=Config(cfg_path,f'sync_{scene}_{mode}'); cfg_m.device=device
+        _ensure_fm_defaults(cfg_m)
         _apply_run_bounds(cfg_m, run_dir=run_dir, ckpt=ckpt)
         try:
             cfg_m.MODEL.CONTEXT_ENCODER.VIDEO_MODE=mode
@@ -1399,7 +1439,10 @@ def _render_scene_one(scene,args,out_dir,data_dir,device,chosen_bi=None,selectio
             if btm.ndim == 3 and btm.shape[-1] == 2:
                 pass  # [A,F,2]
             bundles[mode]={'preds':pm,'best':np.asarray(btm).reshape(-1,2),'gt':np.asarray(gtm).reshape(-1,2),'ade':float(np.asarray(ade_min).reshape(())), 'batch': batch_m or batch, 'ds': ds_m, 'ckpt': ckpt, 'run_dir': run_dir}
-            del model,denoiser; torch.cuda.empty_cache(); gc.collect()
+            del model,denoiser
+            if str(device).startswith("cuda"):
+                torch.cuda.empty_cache()
+            gc.collect()
         except Exception as e:
             traceback.print_exc(); print(f'  {mode} err: {e}')
     if not bundles: return
@@ -1610,6 +1653,7 @@ def _render_scene_one(scene,args,out_dir,data_dir,device,chosen_bi=None,selectio
                 raise RuntimeError("Grad-CAM requires the full checkpoint")
             cfg_f=Config(load_run_config(run_f,args.cfg),f'gcam_{scene}')
             cfg_f.device=device
+            _ensure_fm_defaults(cfg_f)
             _apply_run_bounds(cfg_f, run_dir=run_f, ckpt=ckpt_f)
             try:
                 cfg_f.MODEL.CONTEXT_ENCODER.VIDEO_MODE='full'

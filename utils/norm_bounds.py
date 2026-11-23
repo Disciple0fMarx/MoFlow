@@ -9,6 +9,7 @@ Artifacts (searched in order inside a run directory):
     2. ``cor_fm_updated.yml`` / ``cor_fm.yml`` / ``config.yml`` containing the
        four ``*_traj_min/max`` keys.
 """
+
 from __future__ import annotations
 
 import json
@@ -66,7 +67,9 @@ class NormBounds:
         }
 
 
-def bounds_from_mapping(mapping: Mapping[str, Any], *, source: str = "<mapping>") -> NormBounds:
+def bounds_from_mapping(
+    mapping: Mapping[str, Any], *, source: str = "<mapping>"
+) -> NormBounds:
     missing = [k for k in REQUIRED_KEYS if k not in mapping or mapping[k] is None]
     if missing:
         raise NormBoundsError(
@@ -117,6 +120,26 @@ def save_norm_bounds(run_dir: str | Path, bounds: NormBounds) -> Path:
     return target
 
 
+def load_norm_bounds_from_file(path: str | Path) -> NormBounds:
+    """Strictly load bounds from a single JSON artifact (e.g. a flat sidecar).
+
+    Used for copied checkpoints published as ``<scene>_<mode>.pt`` next to
+    ``<scene>_<mode>_norm_bounds.json``.  Never falls back to ``[-1, 1]``.
+    """
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise NormBoundsError(f"Norm-bounds file does not exist: {file_path}")
+    with open(file_path, "r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    if not isinstance(payload, dict):
+        raise NormBoundsError(f"Invalid {file_path}: expected a JSON object")
+    if payload.get("schema") not in (None, _SCHEMA):
+        raise NormBoundsError(
+            f"Unsupported norm-bounds schema {payload.get('schema')!r} in {file_path}"
+        )
+    return bounds_from_mapping(payload, source=str(file_path))
+
+
 def load_norm_bounds_from_run(run_dir: str | Path) -> NormBounds:
     """Strictly load bounds from a training run directory.
 
@@ -128,15 +151,7 @@ def load_norm_bounds_from_run(run_dir: str | Path) -> NormBounds:
 
     json_path = run / _JSON_NAME
     if json_path.is_file():
-        with open(json_path, "r", encoding="utf-8") as fh:
-            payload = json.load(fh)
-        if not isinstance(payload, dict):
-            raise NormBoundsError(f"Invalid {json_path}: expected a JSON object")
-        if payload.get("schema") not in (None, _SCHEMA):
-            raise NormBoundsError(
-                f"Unsupported norm-bounds schema {payload.get('schema')!r} in {json_path}"
-            )
-        return bounds_from_mapping(payload, source=str(json_path))
+        return load_norm_bounds_from_file(json_path)
 
     for name in _YAML_CANDIDATES:
         path = run / name
@@ -156,7 +171,9 @@ def load_norm_bounds_from_run(run_dir: str | Path) -> NormBounds:
     )
 
 
-def maybe_persist_bounds_from_cfg(cfg: Any, *, run_dir: str | Path | None = None) -> Path | None:
+def maybe_persist_bounds_from_cfg(
+    cfg: Any, *, run_dir: str | Path | None = None
+) -> Path | None:
     """Persist bounds when a run/config directory is available.
 
     Called after training-time bound computation.  Returns the artifact path or

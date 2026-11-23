@@ -237,6 +237,7 @@ if [ "$SKIP_GRADCAM" -eq 0 ]; then
     --min-window-sep 5 \
     --require-gradcam \
     --preprocess-profile "$FEATURE_PROFILE" \
+    --device "$DEVICE" \
     --seed "$SEED" \
     2>&1 | tee "$LOGS_DIR/gradcam_top5.log"
 else

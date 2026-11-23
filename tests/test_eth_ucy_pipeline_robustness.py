@@ -11,15 +11,16 @@ These tests encode the invariants established during the alignment audit:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-from PIL import Image
 import pytest
 import torch
+from PIL import Image
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -521,9 +522,8 @@ def test_full_frame_backbone_returns_512d_features():
 def test_full_frame_gradcam_overlay_spans_native_frame():
     from PIL import Image as PILImage
 
-    from tools.generate_synchronized_comparisons_eth_ucy import (
-        _gradcam_native_overlay,
-    )
+    from tools.generate_synchronized_comparisons_eth_ucy import \
+        _gradcam_native_overlay
     from tools.gradcam_eth import _make_backbone
 
     _, _, preprocess = _make_backbone(
@@ -539,3 +539,118 @@ def test_full_frame_gradcam_overlay_spans_native_frame():
     assert geometry["center_crop_size"] is None
     assert not np.array_equal(overlay, frame)
 
+
+def test_norm_bounds_file_loader_is_strict(tmp_path):
+    from utils.norm_bounds import load_norm_bounds_from_file
+
+    bounds = bounds_from_cfg(TRAIN_BOUNDS)
+    with pytest.raises(NormBoundsError):
+        load_norm_bounds_from_file(tmp_path / "missing.json")
+
+    incomplete = tmp_path / "incomplete.json"
+    incomplete.write_text(json.dumps({"past_traj_min": -1.0}), encoding="utf-8")
+    with pytest.raises(NormBoundsError):
+        load_norm_bounds_from_file(incomplete)
+
+    bad_schema = tmp_path / "bad_schema.json"
+    bad_schema.write_text(
+        json.dumps({"schema": "unknown_v9", **bounds.as_dict()}), encoding="utf-8"
+    )
+    with pytest.raises(NormBoundsError):
+        load_norm_bounds_from_file(bad_schema)
+
+    good = tmp_path / "good.json"
+    good.write_text(
+        json.dumps({"schema": "eth_ucy_norm_bounds_v1", **bounds.as_dict()}),
+        encoding="utf-8",
+    )
+    assert load_norm_bounds_from_file(good) == bounds
+
+
+def test_flat_checkpoint_sidecar_norm_bounds(tmp_path):
+    """Downloaded flat checkpoints must resolve bounds via their sidecar.
+
+    Reproduces the Stage 3 failure: ``.run_dir`` markers point at remote paths
+    that do not exist locally, so ``find_checkpoint`` returns ``run_dir=None``
+    and the sidecar ``<ckpt_stem>_norm_bounds.json`` must be used strictly.
+    """
+    from tools.generate_synchronized_comparisons_eth_ucy import (
+        _apply_run_bounds, find_checkpoint)
+
+    flat = tmp_path / "checkpoints"
+    flat.mkdir()
+    ckpt = flat / "eth_full.pt"
+    ckpt.write_bytes(b"")
+    (flat / "eth_full.run_dir").write_text(
+        "/nonexistent/remote/results_eth_ucy/cor_fm/run\n", encoding="utf-8"
+    )
+    bounds = bounds_from_cfg(TRAIN_BOUNDS)
+    sidecar = flat / "eth_full_norm_bounds.json"
+    sidecar.write_text(
+        json.dumps({"schema": "eth_ucy_norm_bounds_v1", **bounds.as_dict()}),
+        encoding="utf-8",
+    )
+
+    found, run_dir = find_checkpoint(
+        "eth", "full", cor_fm_root=str(tmp_path / "cor_fm"), flat_dir=str(flat)
+    )
+    assert found == str(ckpt)
+    assert run_dir is None  # stale remote marker must not be trusted
+
+    cfg = SimpleNamespace()
+    loaded = _apply_run_bounds(cfg, run_dir=run_dir, ckpt=found)
+    assert loaded == bounds
+    assert cfg.past_traj_min == bounds.past_min
+    assert cfg.past_traj_max == bounds.past_max
+    assert cfg.fut_traj_min == bounds.fut_min
+    assert cfg.fut_traj_max == bounds.fut_max
+
+    # A real run directory still takes precedence over the sidecar.
+    run = tmp_path / "run"
+    run.mkdir()
+    run_bounds = bounds_from_cfg(
+        SimpleNamespace(
+            past_traj_min=-1.0,
+            past_traj_max=2.0,
+            fut_traj_min=-3.0,
+            fut_traj_max=4.0,
+        )
+    )
+    (run / "norm_bounds.json").write_text(
+        json.dumps({"schema": "eth_ucy_norm_bounds_v1", **run_bounds.as_dict()}),
+        encoding="utf-8",
+    )
+    cfg_run = SimpleNamespace()
+    assert _apply_run_bounds(cfg_run, run_dir=str(run), ckpt=found) == run_bounds
+
+    # Without sidecar or run artifacts the loader must stay strict.
+    sidecar.unlink()
+    with pytest.raises(NormBoundsError):
+        _apply_run_bounds(SimpleNamespace(), run_dir=None, ckpt=found)
+
+
+def test_fm_defaults_fill_missing_keys_without_overwriting(tmp_path):
+    """Base-only configs must gain the FM keys fm_eth.py stamps at training.
+
+    Reproduces the Stage 3 ``AttributeError: 'Config' object has no attribute
+    'fm_in_scaling'`` failure when run directories are unavailable locally.
+    """
+    from tools.generate_synchronized_comparisons_eth_ucy import _ensure_fm_defaults
+    from utils.config import Config
+
+    cfg = Config(str(_REPO_ROOT / "cfg" / "eth_ucy" / "cor_fm.yml"), "fm_defaults")
+    assert cfg.get("fm_in_scaling", None) is None
+    _ensure_fm_defaults(cfg)
+    assert cfg.fm_in_scaling is False
+    assert cfg.fm_wrapper == "direct"
+    assert cfg.fm_rew_sqrt is False
+    assert cfg.tied_noise is False
+    assert cfg.logit_norm_mean == -0.5
+    assert cfg.logit_norm_std == 1.5
+
+    # Values already present (e.g. from a run YAML) must never be overwritten.
+    cfg.fm_wrapper = "precond"
+    cfg.fm_in_scaling = True
+    _ensure_fm_defaults(cfg)
+    assert cfg.fm_wrapper == "precond"
+    assert cfg.fm_in_scaling is True
