@@ -47,13 +47,19 @@ MODEL:
         NUM_ATTN_HEAD: 8 
         DROPOUT_OF_ATTN: 0.1 
 
-        # --- variant A (per-timestep concat) ---
+        # --- SDD-parity global video contract ---
         USE_VIDEO: True            # set False to fall back to upstream behaviour
         VIDEO_DIM_RAW: 512         # ResNet18 pooled feature dim — must match cached .npy
         VIDEO_DIM: 32              # projected dim concatenated to traj_channels (6)
         PAST_FRAMES: 8             # MUST match cfg.past_frames at top level
         TRAJ_CHANNELS: 6           # abs_xy + rel_xy + vel_xy
         VIDEO_FEATURES_ROOT: "features/resnet18"
+
+        # `full`: [8, 512] -> temporal mean -> [512], then broadcast across
+        # timesteps in ETHEncoder, matching data/dataloader_sdd_global.py.
+        # `static` keeps the legacy per-timestep tiled [8, 512] contract.
+        FULL_VIDEO_POOL: True
+        VIDEO_SMOOTH_SIGMA: 0.0    # Gaussian blur (frames) before pooling; SDD parity
 
         # --- agent-centric video and tri-modal fusion ---
         USE_AGENT_VIDEO: False     # set True to enable agent-centric video encoder
@@ -93,4 +99,6 @@ OPTIMIZATION:
       'cls': 1.0, 
       'reg': 1.0, 
       'vel': 0.2,
+      'div': 0.0,  # SDD-parity diversity; enable with --diversity-weight 0.1
     }
+    DIVERSITY_MARGIN: 0.25

@@ -15,18 +15,39 @@ from utils.eth_ucy_geometry import (
     scene_video_path,
     temporal_anchor_frame,
     video_index_for_frame,
-    world_to_pixel as project_world_to_pixel,
 )
-from utils.normalization import normalize_min_max
+from utils.eth_ucy_geometry import world_to_pixel as project_world_to_pixel
 from utils.norm_bounds import (
     NormBoundsError,
     bounds_from_cfg,
     maybe_persist_bounds_from_cfg,
 )
+from utils.normalization import normalize_min_max
 from utils.video_reader import get_video_reader
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from video_encoder.moflow_adapter import FrameFeatureLookup
+from video_encoder.sdd_adapter import temporal_smooth
+
+
+def pool_video_window(window: np.ndarray, sigma: float = 0.0) -> np.ndarray:
+    """Reduce a ``[T_obs, D_raw]`` feature window to SDD's ``[D_raw]`` vector.
+
+    The operation is deliberately identical to
+    ``data/dataloader_sdd_global.py``: optional Gaussian temporal blur with
+    ``video_encoder.sdd_adapter.temporal_smooth`` followed by an arithmetic
+    mean over the observation axis. Keeping it in one helper lets the ETH/UCY
+    ``full`` mode share the exact SDD visual conditioning contract while the
+    ResNet-18 cache itself stays the full-frame ``Resize 224`` profile.
+    """
+    arr = np.asarray(window)
+    if arr.ndim != 2:
+        raise ValueError(f"pool_video_window expects [T, D], got {arr.shape}")
+    smoothed = temporal_smooth(arr, sigma=sigma)
+    return np.ascontiguousarray(
+        smoothed.mean(axis=0, dtype=np.float32), dtype=np.float32
+    )
+
 
 # TU-Clausthal raw parser (Kaggle-ready, no local pickle dependency)
 try:
@@ -260,6 +281,15 @@ class ETHDataset(object):
             cfg.MODEL.CONTEXT_ENCODER.VIDEO_MODE = self.video_mode
         except Exception:
             pass
+        # SDD-parity contract: only `full` is mean-pooled to [D_raw]. `static`
+        # deliberately keeps the legacy tiled [T_obs, D_raw] layout so the
+        # existing static checkpoints stay bit-for-bit compatible.
+        self.full_video_pool = bool(
+            getattr(cfg.MODEL.CONTEXT_ENCODER, "FULL_VIDEO_POOL", True)
+        )
+        self.video_smooth_sigma = float(
+            getattr(cfg.MODEL.CONTEXT_ENCODER, "VIDEO_SMOOTH_SIGMA", 0.0)
+        )
 
         ### LED version of preprocessed data
         if self.type == "LED":
@@ -425,9 +455,11 @@ class ETHDataset(object):
                     ids = lookup.sorted_frame_ids
                     if ids.size:
                         sample = ids[:: max(1, ids.size // 8)][:8]
-                        static = np.stack(
-                            [lookup(int(f)) for f in sample], axis=0
-                        ).mean(axis=0).astype(np.float32)
+                        static = (
+                            np.stack([lookup(int(f)) for f in sample], axis=0)
+                            .mean(axis=0)
+                            .astype(np.float32)
+                        )
                     static_by_scene[scene_name] = static
                 for i, scene_name in enumerate(scenes):
                     z[i] = np.tile(
@@ -470,6 +502,17 @@ class ETHDataset(object):
                     z[i] = lookups[str(scene_name)].window(
                         int(fid), n_frames=T_obs, stride=step, policy="nearest"
                     )
+                if self.video_mode == "full" and self.full_video_pool:
+                    # [N, T_obs, D_raw] -> [N, D_raw], exactly SDD's `full`
+                    # contract. ETHEncoder broadcasts this vector across time
+                    # after the shared 512 -> 32 projection.
+                    z = np.stack(
+                        [
+                            pool_video_window(row, sigma=self.video_smooth_sigma)
+                            for row in z
+                        ],
+                        axis=0,
+                    ).astype(np.float32, copy=False)
             self.z_video_global = torch.from_numpy(z)
 
         ### min-max linear normalization
@@ -730,9 +773,7 @@ class ETHDataset(object):
                     canvas[dy1 : dy1 + (sy2 - sy1), dx1 : dx1 + (sx2 - sx1)] = frame[
                         sy1:sy2, sx1:sx2
                     ]
-                crops[a, p] = (
-                    torch.from_numpy(canvas).permute(2, 0, 1).float() / 255.0
-                )
+                crops[a, p] = torch.from_numpy(canvas).permute(2, 0, 1).float() / 255.0
 
         return crops
 

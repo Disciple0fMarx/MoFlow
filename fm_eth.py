@@ -296,6 +296,20 @@ def parse_config():
     )
     parser.add_argument("--video_features_root", default=None, type=str)
     parser.add_argument(
+        "--diversity-weight",
+        dest="diversity_weight",
+        default=None,
+        type=float,
+        help="Override OPTIMIZATION.LOSS_WEIGHTS['div'] (SDD parity: 0.1).",
+    )
+    parser.add_argument(
+        "--diversity-margin",
+        dest="diversity_margin",
+        default=None,
+        type=float,
+        help="Override OPTIMIZATION.DIVERSITY_MARGIN (SDD parity: 0.25).",
+    )
+    parser.add_argument(
         "--data_root",
         type=str,
         default=None,
@@ -304,6 +318,24 @@ def parse_config():
     parser.add_argument("--no_video", action="store_true")
 
     return parser.parse_args()
+
+
+def apply_diversity_params(args, cfg, tag):
+    """Stamp optional SDD-parity diversity settings onto ``cfg``.
+
+    The ETH/UCY defaults are ``div=0.0`` and margin ``0.25`` in
+    ``cfg/eth_ucy/cor_fm.yml``. Passing ``--diversity-weight 0.1`` is enough
+    to reproduce the SDD variety loss without editing the YAML.
+    """
+    weight = getattr(args, "diversity_weight", None)
+    if weight is not None:
+        cfg.OPTIMIZATION.LOSS_WEIGHTS["div"] = float(weight)
+        tag += f"_div{float(weight):g}"
+    margin = getattr(args, "diversity_margin", None)
+    if margin is not None:
+        cfg.OPTIMIZATION.DIVERSITY_MARGIN = float(margin)
+        tag += f"_dm{float(margin):g}"
+    return cfg, tag
 
 
 def init_basics(args):
@@ -500,6 +532,8 @@ def init_basics(args):
         return cfg, tag
 
     cfg, tag = _update_optimization_params(args, cfg, tag)
+
+    cfg, tag = apply_diversity_params(args, cfg, tag)
 
     ### viola, create the saving directory ###
     tag = tag.replace("__", "_")

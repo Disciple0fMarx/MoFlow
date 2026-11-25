@@ -14,9 +14,15 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from models.flow_matching import FlowMatcher
-from tools.eval_eth_phase0 import (HORIZONS_S, METRIC_NAMES, Arm,
-                                   apply_video_probe, build_arms, fieldnames,
-                                   smoothness)
+from tools.eval_eth_phase0 import (
+    HORIZONS_S,
+    METRIC_NAMES,
+    Arm,
+    apply_video_probe,
+    build_arms,
+    fieldnames,
+    smoothness,
+)
 from utils.config import Config
 
 
@@ -95,6 +101,27 @@ def test_phase0_arm_matrix_is_complete_and_deterministic(tmp_path):
     assert arm.bounds_path() == tmp_path / "eth_full_norm_bounds.json"
 
 
+def test_phase0_arm_tag_namespaces_gate_checkpoints(tmp_path):
+    arms = build_arms(["eth", "zara2"], ["baseline"], tmp_path, variant="pooled_div")
+    assert all(arm.variant == "pooled_div" for arm in arms)
+    assert arms[0].checkpoint_path() == tmp_path / "eth_off_pooled_div.pt"
+    assert arms[0].bounds_path() == tmp_path / "eth_off_pooled_div_norm_bounds.json"
+
+
+def test_phase0_mode_filter_matches_gate_checkpoints(tmp_path):
+    arms = build_arms(
+        ["eth", "zara2"],
+        ["baseline"],
+        tmp_path,
+        variant="pooled",
+        modes=["full"],
+    )
+    assert [(a.scene, a.mode, a.variant) for a in arms] == [
+        ("eth", "full", "pooled"),
+        ("zara2", "full", "pooled"),
+    ]
+
+
 def test_video_probe_pools_and_smooths_inference_batch(tmp_path):
     z = torch.zeros(2, 8, 4)
     z[0, :, 0] = torch.arange(8, dtype=torch.float32)
@@ -142,8 +169,9 @@ def test_phase0_csv_schema_covers_every_native_metric():
     for metric in METRIC_NAMES:
         for horizon in HORIZONS_S:
             assert f"{metric}_{horizon}s" in names
+    assert "variant" in names
     assert names[-4:] == ["acc", "jerk", "turn_deg", "straightness"]
-    assert len(names) == 11 + len(METRIC_NAMES) * len(HORIZONS_S) + 4
+    assert len(names) == 12 + len(METRIC_NAMES) * len(HORIZONS_S) + 4
 
 
 def test_euler_sampling_supports_more_than_ten_steps():

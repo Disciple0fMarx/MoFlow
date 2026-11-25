@@ -1,24 +1,25 @@
+import math
+
 import numpy as np
 import torch
 import torch.nn as nn
-
-
-from models.utils import polyline_encoder
-from models.context_encoder.mtr_encoder import SinusoidalPosEmb
 from einops import rearrange
-import math
+
+from models.context_encoder.mtr_encoder import SinusoidalPosEmb
+from models.utils import polyline_encoder
 from video_encoder.agent_encoder import AgentVideoEncoder, CompactAgentVideoEncoder
 
-
 # ---------------------------------------------------------------------------
-# Video-MoFlow variant A (per-timestep concat).
+# Video-MoFlow global conditioning (SDD parity for `full`).
 #
-# - z_video_global: [B, T_obs, D_VIDEO_RAW=512] cached features from
-#   `video_encoder` (ResNet18 by default). Shared across agents in a frame.
-# - We project 512 -> d_v (default 32) and concat per-timestep with each
-#   agent's per-timestep state vector (which has 6 channels: abs_xy, rel_xy,
-#   vel_xy). Time is then flattened into the feature dim, exactly like
-#   upstream SocialTransformer does.
+# - `off`: z_video_global is absent; pure kinematic stream.
+# - `static`: [B, T_obs, D_VIDEO_RAW=512] fixed scene vector tiled over time
+#   (legacy per-timestep concat; kept for checkpoint compatibility).
+# - `full`: [B, D_VIDEO_RAW=512] already mean-pooled by the ETH/UCY dataloader
+#   exactly like SDD. We project 512 -> d_v (default 32) and broadcast that
+#   single vector across T_obs before concatenating it with each agent's
+#   per-timestep state (abs_xy, rel_xy, vel_xy). Time is then flattened into
+#   the feature dim, exactly like upstream SocialTransformer does.
 #
 # Gating: when cfg.USE_VIDEO is False or z_video is None at forward time,
 # the module behaves identically to upstream MoFlow.
@@ -29,7 +30,9 @@ class SocialTransformer(nn.Module):
     def __init__(self, in_dim=48, hidden_dim=256, out_dim=128):
         super(SocialTransformer, self).__init__()
         self.encode_past = nn.Linear(in_dim, hidden_dim, bias=False)
-        self.layer = nn.TransformerEncoderLayer(d_model=hidden_dim, nhead=2, dim_feedforward=hidden_dim, batch_first=True)
+        self.layer = nn.TransformerEncoderLayer(
+            d_model=hidden_dim, nhead=2, dim_feedforward=hidden_dim, batch_first=True
+        )
         self.transformer_encoder = nn.TransformerEncoder(self.layer, num_layers=2)
         self.mlp_out = nn.Linear(hidden_dim, out_dim)
 
@@ -39,11 +42,11 @@ class SocialTransformer(nn.Module):
         @param mask:      [B, A] or None
         """
         B, A, P, D = past_traj.shape
-        past_traj = rearrange(past_traj, 'b a p d -> b a (p d)')
-        h_feat = self.encode_past(past_traj)                     # [B, A, hidden_dim]
+        past_traj = rearrange(past_traj, "b a p d -> b a (p d)")
+        h_feat = self.encode_past(past_traj)  # [B, A, hidden_dim]
         h_feat_ = self.transformer_encoder(h_feat, mask=mask)
         h_feat = h_feat + h_feat_
-        h_feat = self.mlp_out(h_feat)                            # [B, A, out_dim]
+        h_feat = self.mlp_out(h_feat)  # [B, A, out_dim]
         return h_feat
 
 
@@ -80,8 +83,8 @@ class DynamicFeatureGate(nn.Module):
         Returns:
             h_fused: [B, A, D] kinematic stream + gated video residual.
         """
-        gate = torch.sigmoid(self.gate(h_vid))   # [B, A, D] per-dim in (0, 1)
-        return h_kin + gate * h_vid              # [B, A, D]
+        gate = torch.sigmoid(self.gate(h_vid))  # [B, A, D] per-dim in (0, 1)
+        return h_kin + gate * h_vid  # [B, A, D]
 
 
 class ETHEncoder(nn.Module):
@@ -91,12 +94,14 @@ class ETHEncoder(nn.Module):
         dim = self.model_cfg.D_MODEL
 
         # --- video wiring (variant A) ---------------------------------------
-        self.use_video = bool(self.model_cfg.get('USE_VIDEO', False))
+        self.use_video = bool(self.model_cfg.get("USE_VIDEO", False))
         # past_traj channels per timestep before video concat (abs_xy + rel_xy + vel_xy)
-        self.traj_channels = int(self.model_cfg.get('TRAJ_CHANNELS', 6))
-        self.past_frames = int(self.model_cfg.get('PAST_FRAMES', 8))
-        self.video_dim_raw = int(self.model_cfg.get('VIDEO_DIM_RAW', 512))
-        self.video_dim = int(self.model_cfg.get('VIDEO_DIM', 32)) if self.use_video else 0
+        self.traj_channels = int(self.model_cfg.get("TRAJ_CHANNELS", 6))
+        self.past_frames = int(self.model_cfg.get("PAST_FRAMES", 8))
+        self.video_dim_raw = int(self.model_cfg.get("VIDEO_DIM_RAW", 512))
+        self.video_dim = (
+            int(self.model_cfg.get("VIDEO_DIM", 32)) if self.use_video else 0
+        )
 
         if self.use_video:
             self.video_proj = nn.Linear(self.video_dim_raw, self.video_dim)
@@ -104,22 +109,28 @@ class ETHEncoder(nn.Module):
             self.video_proj = None
 
         # --- agent-centric video and tri-modal fusion -----------------------
-        self.use_agent_video = bool(self.model_cfg.get('USE_AGENT_VIDEO', False))
-        self.use_tri_modal_fusion = bool(self.model_cfg.get('USE_TRI_MODAL_FUSION', False))
-        self.agent_crop_size = self.model_cfg.get('AGENT_CROP_SIZE', [64, 64])
-        self.resnet_freeze_blocks = self.model_cfg.get('RESNET_FREEZE_BLOCKS', 2)
-        self.spatial_dropout_rate = self.model_cfg.get('SPATIAL_DROPOUT_RATE', 0.5)
+        self.use_agent_video = bool(self.model_cfg.get("USE_AGENT_VIDEO", False))
+        self.use_tri_modal_fusion = bool(
+            self.model_cfg.get("USE_TRI_MODAL_FUSION", False)
+        )
+        self.agent_crop_size = self.model_cfg.get("AGENT_CROP_SIZE", [64, 64])
+        self.resnet_freeze_blocks = self.model_cfg.get("RESNET_FREEZE_BLOCKS", 2)
+        self.spatial_dropout_rate = self.model_cfg.get("SPATIAL_DROPOUT_RATE", 0.5)
         # Micro-batch limit for the agent CNN backbone (avoids OOM / cuDNN
         # workspace exhaustion from feeding the whole [B*A*T] crop batch through
         # the CNN at once).
-        self.agent_encoder_chunk_size = self.model_cfg.get('AGENT_ENCODER_CHUNK_SIZE', 32)
+        self.agent_encoder_chunk_size = self.model_cfg.get(
+            "AGENT_ENCODER_CHUNK_SIZE", 32
+        )
         # Backbone selection: 'resnet18' = the ImageNet-pretrained AgentVideoEncoder
         # (original lab training); 'compact' = the lightweight fully-convolutional
         # CompactAgentVideoEncoder (backbone `features` keys, no pretrained weights).
-        self.agent_encoder_type = str(self.model_cfg.get('AGENT_ENCODER_TYPE', 'resnet18')).lower()
+        self.agent_encoder_type = str(
+            self.model_cfg.get("AGENT_ENCODER_TYPE", "resnet18")
+        ).lower()
 
         if self.use_agent_video and self.use_tri_modal_fusion:
-            if self.agent_encoder_type == 'compact':
+            if self.agent_encoder_type == "compact":
                 self.agent_video_encoder = CompactAgentVideoEncoder(
                     d_model=dim,
                     dropout=self.spatial_dropout_rate,
@@ -137,42 +148,52 @@ class ETHEncoder(nn.Module):
             self.agent_video_encoder = None
 
         per_timestep = self.traj_channels + self.video_dim
-        social_in_dim = self.past_frames * per_timestep   # baseline: 8*6=48; +video: 8*(6+32)=304
+        social_in_dim = (
+            self.past_frames * per_timestep
+        )  # baseline: 8*6=48; +video: 8*(6+32)=304
 
         ### build social encoder
-        self.agent_social_encoder = SocialTransformer(in_dim=social_in_dim, hidden_dim=256, out_dim=dim)
+        self.agent_social_encoder = SocialTransformer(
+            in_dim=social_in_dim, hidden_dim=256, out_dim=dim
+        )
 
         # Positional encoding
         self.pos_encoding = nn.Sequential(
-                SinusoidalPosEmb(dim, theta = 10000),
-                nn.Linear(dim, dim),
-                nn.ReLU(),
-                nn.Linear(dim, dim)
-            )
+            SinusoidalPosEmb(dim, theta=10000),
+            nn.Linear(dim, dim),
+            nn.ReLU(),
+            nn.Linear(dim, dim),
+        )
         self.agent_query_embedding = nn.Embedding(self.model_cfg.AGENTS, dim)
         self.mlp_pe = nn.Sequential(
-            nn.Linear(2*dim, dim),
-            nn.ReLU(),
-            nn.Linear(dim, dim)
+            nn.Linear(2 * dim, dim), nn.ReLU(), nn.Linear(dim, dim)
         )
         # build transformer encoder layers
-        self.layer = nn.TransformerEncoderLayer(d_model=dim,
-                                                dropout=self.model_cfg.get('DROPOUT_OF_ATTN', 0.1),
-                                                nhead=self.model_cfg.NUM_ATTN_HEAD,
-                                                dim_feedforward=dim * 4,
-                                                norm_first=use_pre_norm,
-                                                batch_first=True)
-        self.transformer_encoder = nn.TransformerEncoder(self.layer, num_layers=self.model_cfg.NUM_ATTN_LAYERS)
+        self.layer = nn.TransformerEncoderLayer(
+            d_model=dim,
+            dropout=self.model_cfg.get("DROPOUT_OF_ATTN", 0.1),
+            nhead=self.model_cfg.NUM_ATTN_HEAD,
+            dim_feedforward=dim * 4,
+            norm_first=use_pre_norm,
+            batch_first=True,
+        )
+        self.transformer_encoder = nn.TransformerEncoder(
+            self.layer, num_layers=self.model_cfg.NUM_ATTN_LAYERS
+        )
 
         # Cross-attention layers for tri-modal fusion
         if self.use_tri_modal_fusion:
-            self.cross_attn_agent = nn.MultiheadAttention(embed_dim=dim, num_heads=self.model_cfg.NUM_ATTN_HEAD, batch_first=True)
-            self.cross_attn_scene = nn.MultiheadAttention(embed_dim=dim, num_heads=self.model_cfg.NUM_ATTN_HEAD, batch_first=True)
+            self.cross_attn_agent = nn.MultiheadAttention(
+                embed_dim=dim, num_heads=self.model_cfg.NUM_ATTN_HEAD, batch_first=True
+            )
+            self.cross_attn_scene = nn.MultiheadAttention(
+                embed_dim=dim, num_heads=self.model_cfg.NUM_ATTN_HEAD, batch_first=True
+            )
             # Dynamic feature gating (kinematic + video fusion).  Adds two tiny
             # parameter sets to the state dict, so enabling it for an experiment
             # requires (re)training from scratch or a checkpoint trained with
             # USE_VIDEO_GATING: True.
-            self.use_video_gating = bool(self.model_cfg.get('USE_VIDEO_GATING', False))
+            self.use_video_gating = bool(self.model_cfg.get("USE_VIDEO_GATING", False))
             self.video_gate = DynamicFeatureGate(dim) if self.use_video_gating else None
         else:
             self.cross_attn_agent = None
@@ -182,16 +203,17 @@ class ETHEncoder(nn.Module):
         self.num_out_channels = dim
 
     ### polyline encoder MLP PointNet [B, A, D]
-    def build_polyline_encoder(self, in_channels, hidden_dim, num_layers, num_pre_layers=1, out_channels=None):
+    def build_polyline_encoder(
+        self, in_channels, hidden_dim, num_layers, num_pre_layers=1, out_channels=None
+    ):
         ret_polyline_encoder = polyline_encoder.PointNetPolylineEncoder(
             in_channels=in_channels,
             hidden_dim=hidden_dim,
             num_layers=num_layers,
             num_pre_layers=num_pre_layers,
-            out_channels=out_channels
+            out_channels=out_channels,
         )
         return ret_polyline_encoder
-
 
     def forward(self, past_traj, z_video=None, agent_crops=None):
         """
@@ -202,7 +224,11 @@ class ETHEncoder(nn.Module):
         B, A, P, _ = past_traj.shape
 
         # Tri-modal fusion: Agent-Level -> Scene-Level cascaded cross-attention
-        if self.use_tri_modal_fusion and self.agent_video_encoder is not None and agent_crops is not None:
+        if (
+            self.use_tri_modal_fusion
+            and self.agent_video_encoder is not None
+            and agent_crops is not None
+        ):
             # Step 0: Encode agent crops to get z_agent_video
             z_agent_video = self.agent_video_encoder(agent_crops)  # [B, A, P, D]
 
@@ -267,11 +293,15 @@ class ETHEncoder(nn.Module):
 
             # Create identity mask for agent-level cross-attention
             # Mask shape: [B*A, 1, P] where True means "can attend"
-            agent_mask = torch.zeros(B * A, 1, P, dtype=torch.bool, device=past_traj.device)
+            agent_mask = torch.zeros(
+                B * A, 1, P, dtype=torch.bool, device=past_traj.device
+            )
             for b in range(B):
                 for a in range(A):
                     idx = b * A + a
-                    agent_mask[idx, 0, :] = True  # Agent i can attend to all time steps of its own crop
+                    agent_mask[idx, 0, :] = (
+                        True  # Agent i can attend to all time steps of its own crop
+                    )
 
             # Actually, the above makes all True, which is not what we want.
             # Let me think again...
@@ -488,23 +518,34 @@ class ETHEncoder(nn.Module):
 
             # Create identity mask: allow each query to attend to all keys in its sequence
             # nn.MultiheadAttention with 3-D query wants a 2-D key_padding_mask [B*A, P].
-            identity_mask = torch.ones(B * A, P, dtype=torch.bool, device=past_traj.device)
+            identity_mask = torch.ones(
+                B * A, P, dtype=torch.bool, device=past_traj.device
+            )
 
             # Apply cross-attention: Q=z_traj, K=z_agent_video, V=z_agent_video
             z_local_fused, _ = self.cross_attn_agent(
                 query=q_traj,
                 key=k_agent_video,
                 value=v_agent_video,
-                key_padding_mask=~identity_mask  # Key padding mask: True means "ignore"
+                key_padding_mask=~identity_mask,  # Key padding mask: True means "ignore"
             )
 
             # Reshape back to [B, A, D]
             z_local_fused = z_local_fused.reshape(B, A, -1)  # [B, A, D]
 
             if z_video is not None:
-                # Step 3: Scene-Level Fusion (Q=z_local_fused, K=V=z_video_global)
-                # Expand z_video_global to [B, A, P, D] to match temporal dimension
-                z_video_global_expanded = z_video.unsqueeze(1).expand(B, A, P, self.video_dim)  # [B, A, P, D]
+                # Step 3: Scene-Level Fusion (Q=z_local_fused, K=V=z_video_global).
+                # Accept both the legacy per-step [B, P, D_raw] contract and the
+                # SDD-parity pooled [B, D_raw] contract used by ETH/UCY `full`.
+                if z_video.dim() == 3:
+                    z_scene = self.video_proj(z_video)  # [B, P, d_v]
+                else:
+                    z_scene = self.video_proj(z_video)[:, None, :].expand(
+                        B, P, self.video_dim
+                    )
+                z_video_global_expanded = z_scene[:, None, :, :].expand(
+                    B, A, P, self.video_dim
+                )
 
                 # Reshape for cross-attention: [B*A, 1, D] and [B*A, P, D]
                 q_local = z_local_fused.reshape(B * A, 1, -1)  # [B*A, 1, D]
@@ -512,14 +553,16 @@ class ETHEncoder(nn.Module):
                 v_video = k_video  # [B*A, P, D]
 
                 # Create identity mask for scene-level fusion (same logic as above)
-                identity_mask_scene = torch.ones(B * A, P, dtype=torch.bool, device=past_traj.device)
+                identity_mask_scene = torch.ones(
+                    B * A, P, dtype=torch.bool, device=past_traj.device
+                )
 
                 # Apply cross-attention: Q=z_local_fused, K=V=z_video_global
                 z_ctx, _ = self.cross_attn_scene(
                     query=q_local,
                     key=k_video,
                     value=v_video,
-                    key_padding_mask=~identity_mask_scene
+                    key_padding_mask=~identity_mask_scene,
                 )
 
                 # Reshape back to [B, A, D]
@@ -538,7 +581,7 @@ class ETHEncoder(nn.Module):
             #   z_ctx : [B, A, D] kinematic + gated video residual (fed to the
             #           motion decoder exactly as before).
             if self.video_gate is not None:
-                z_ctx = self.video_gate(h_kin=agent_feature, h_vid=z_ctx)   # [B, A, D]
+                z_ctx = self.video_gate(h_kin=agent_feature, h_vid=z_ctx)  # [B, A, D]
 
         else:
             # Fall back to existing variant A behavior
@@ -548,12 +591,13 @@ class ETHEncoder(nn.Module):
                 #   [B, D_raw]     — scene-level pooled vector (SDD global;
                 #                    broadcast uniformly across agents/time)
                 if z_video.dim() == 3:
-                    z = self.video_proj(z_video)                       # [B, P, d_v]
+                    z = self.video_proj(z_video)  # [B, P, d_v]
                     z = z.unsqueeze(1).expand(B, A, P, self.video_dim)  # [B, A, P, d_v]
                 else:
-                    z = self.video_proj(z_video)                       # [B, d_v]
+                    # ETH/UCY `full` (SDD parity): one pooled vector per frame.
+                    z = self.video_proj(z_video)  # [B, d_v]
                     z = z[:, None, None, :].expand(B, A, P, self.video_dim)
-                past_traj = torch.cat([past_traj, z], dim=-1)          # [B, A, P, 6+d_v]
+                past_traj = torch.cat([past_traj, z], dim=-1)  # [B, A, P, 6+d_v]
             elif self.use_video and z_video is None:
                 # Inference-time safety: pad with zeros so shapes still match.
                 zeros = past_traj.new_zeros(B, A, P, self.video_dim)
@@ -562,14 +606,20 @@ class ETHEncoder(nn.Module):
             agent_feature = self.agent_social_encoder(past_traj, mask=None)  # [B, A, D]
 
             ### use positional encoding
-            pos_encoding = self.pos_encoding(torch.arange(agent_feature.shape[1]).to(past_traj.device))         # [A, D]
+            pos_encoding = self.pos_encoding(
+                torch.arange(agent_feature.shape[1]).to(past_traj.device)
+            )  # [A, D]
 
             ### enforce positional encoding earlier here
-            agent_query = self.agent_query_embedding(torch.arange(self.model_cfg.AGENTS).to(past_traj.device))  # [A, D]
+            agent_query = self.agent_query_embedding(
+                torch.arange(self.model_cfg.AGENTS).to(past_traj.device)
+            )  # [A, D]
 
-            pos_encoding = self.mlp_pe(torch.cat([agent_query, pos_encoding], dim=-1)) # [A, D]
+            pos_encoding = self.mlp_pe(
+                torch.cat([agent_query, pos_encoding], dim=-1)
+            )  # [A, D]
 
-            agent_feature = agent_feature + pos_encoding.unsqueeze(0)               # [B, A, D]
+            agent_feature = agent_feature + pos_encoding.unsqueeze(0)  # [B, A, D]
             encoder_out = self.transformer_encoder(agent_feature)
 
             z_ctx = encoder_out

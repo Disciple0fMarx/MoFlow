@@ -93,20 +93,35 @@ class Arm:
     smooth_sigma: float
     pool_video: bool
     ckpt_dir: Path
+    variant: str = ""
+
+    @property
+    def stem(self) -> str:
+        """Flat checkpoint stem, namespaced for gate/variant retrains."""
+        return f"{self.scene}_{self.mode}{self.suffix}"
+
+    @property
+    def suffix(self) -> str:
+        return f"_{self.variant}" if self.variant else ""
 
     def checkpoint_path(self) -> Path:
-        """Published checkpoint for this scene/mode."""
-        return self.ckpt_dir / f"{self.scene}_{self.mode}.pt"
+        """Published checkpoint for this scene/mode/variant."""
+        return self.ckpt_dir / f"{self.stem}.pt"
 
     def bounds_path(self) -> Path:
-        """Authoritative norm-bound sidecar for this scene/mode."""
-        return self.ckpt_dir / f"{self.scene}_{self.mode}_norm_bounds.json"
+        """Authoritative norm-bound sidecar for this scene/mode/variant."""
+        return self.ckpt_dir / f"{self.stem}_norm_bounds.json"
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cfg", type=Path, default=_DEFAULT_CFG)
     p.add_argument("--ckpt-dir", type=Path, default=_DEFAULT_CKPT)
+    p.add_argument(
+        "--arm-tag",
+        default="",
+        help="Checkpoint namespace suffix (e.g. pooled, pooled_div).",
+    )
     p.add_argument("--data-dir", type=Path, default=_DEFAULT_DATA)
     p.add_argument("--features-root", type=Path, default=_DEFAULT_FEATURES)
     p.add_argument("--out", type=Path, default=_DEFAULT_OUT)
@@ -115,6 +130,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--scenes", nargs="+", default=["eth", "zara2"], choices=["eth", "zara2"]
     )
+    p.add_argument("--modes", nargs="+", default=list(MODES), choices=list(MODES))
     p.add_argument(
         "--probes",
         nargs="+",
@@ -130,19 +146,48 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def build_arms(scenes: list[str], probes: list[str], ckpt_dir: Path) -> list[Arm]:
+def build_arms(
+    scenes: list[str],
+    probes: list[str],
+    ckpt_dir: Path,
+    variant: str = "",
+    modes: list[str] | None = None,
+) -> list[Arm]:
     """Materialize the requested Phase 0 arms in a stable order."""
+    selected_modes = tuple(mode for mode in MODES if mode in set(modes or MODES))
     arms: list[Arm] = []
     if "baseline" in probes:
         for scene in scenes:
-            for mode in MODES:
+            for mode in selected_modes:
                 arms.append(
-                    Arm(scene, mode, "baseline", "baseline", 10, 0.0, False, ckpt_dir)
+                    Arm(
+                        scene,
+                        mode,
+                        "baseline",
+                        "baseline",
+                        10,
+                        0.0,
+                        False,
+                        ckpt_dir,
+                        variant,
+                    )
                 )
-    if "pooled" in probes:
+    if "pooled" in probes and "full" in selected_modes:
         for scene in scenes:
-            arms.append(Arm(scene, "full", "pooled_zvid", "A", 10, 0.0, True, ckpt_dir))
-    if "smooth" in probes:
+            arms.append(
+                Arm(
+                    scene,
+                    "full",
+                    "pooled_zvid",
+                    "A",
+                    10,
+                    0.0,
+                    True,
+                    ckpt_dir,
+                    variant,
+                )
+            )
+    if "smooth" in probes and "full" in selected_modes:
         for scene in scenes:
             for sigma in (1.0, 2.0):
                 arms.append(
@@ -155,10 +200,11 @@ def build_arms(scenes: list[str], probes: list[str], ckpt_dir: Path) -> list[Arm
                         sigma,
                         False,
                         ckpt_dir,
+                        variant,
                     )
                 )
     if "steps" in probes and "zara2" in scenes:
-        for mode in MODES:
+        for mode in selected_modes:
             for steps in (20, 40):
                 arms.append(
                     Arm(
@@ -170,6 +216,7 @@ def build_arms(scenes: list[str], probes: list[str], ckpt_dir: Path) -> list[Arm
                         0.0,
                         False,
                         ckpt_dir,
+                        variant,
                     )
                 )
     return arms
@@ -354,6 +401,7 @@ def evaluate_arm(arm: Arm, args: argparse.Namespace) -> dict[str, Any]:
         "arm_id": arm.arm_id,
         "mode": arm.mode,
         "probe": arm.probe,
+        "variant": arm.variant,
         "checkpoint": str(ckpt_path),
         "seed": args.seed,
         "K": 20,
@@ -383,6 +431,7 @@ def fieldnames() -> list[str]:
         "arm_id",
         "mode",
         "probe",
+        "variant",
         "checkpoint",
         "seed",
         "K",
@@ -457,7 +506,7 @@ def print_table(rows: list[dict[str, Any]]) -> None:
 
 def main() -> None:
     args = parse_args()
-    arms = build_arms(args.scenes, args.probes, args.ckpt_dir)
+    arms = build_arms(args.scenes, args.probes, args.ckpt_dir, args.arm_tag, args.modes)
     rows = [evaluate_arm(arm, args) for arm in arms]
     write_csv(args.out, rows)
     print_table(rows)

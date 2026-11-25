@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Train/evaluate the deterministic 5 scenes x 3 modes ETH/UCY matrix.
+"""Train/evaluate the deterministic ETH/UCY scene x video-mode matrix.
 
-The runner is resumable from ``results_eth_ucy/loso_5x5_metrics.csv``.  A row is
-considered complete only when it is ``status=ok`` and its checkpoint still
-exists.  The protocol fingerprint in ``resume_manifest.json`` prevents stale
-rows from a different seed/profile/data root from being reused.
+The full 5x3 matrix stays resumable from ``loso_5x5_metrics.csv``. Filtered or
+variant gate runs (e.g. ``--scenes zara2,eth --modes full --variant pooled``)
+get their own namespaced checkpoints/CSV/manifest, so the 10 legacy ``off`` and
+``static`` checkpoints are never overwritten. Rows are complete only when
+``status=ok`` and the checkpoint exists; the protocol fingerprint prevents
+stale rows from a different seed/profile/data root from being reused.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,7 +44,38 @@ METRIC_FIELDS = (
 
 
 def _log(message: str) -> None:
-    print(f"[{datetime.now(timezone.utc).isoformat(timespec='seconds')}] {message}", flush=True)
+    print(
+        f"[{datetime.now(timezone.utc).isoformat(timespec='seconds')}] {message}",
+        flush=True,
+    )
+
+
+def _parse_csv_list(value: str, choices: tuple[str, ...], flag: str) -> tuple[str, ...]:
+    """Parse and validate a comma-separated CLI selection."""
+    items = tuple(item.strip() for item in value.split(",") if item.strip())
+    if not items:
+        raise ValueError(f"{flag} must contain at least one item")
+    invalid = [item for item in items if item not in choices]
+    if invalid:
+        raise ValueError(
+            f"{flag} contains unknown values: {invalid}; choose from {choices}"
+        )
+    return items
+
+
+def _artifact_variant(args: argparse.Namespace) -> str:
+    """Namespace for checkpoints/metrics so gate runs never touch the 15-arm baseline."""
+    if args.variant:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.variant):
+            raise ValueError("--variant must match [A-Za-z0-9][A-Za-z0-9_-]*")
+        return args.variant
+    if sorted(args.scenes) != sorted(SCENES) or sorted(args.modes) != sorted(MODES):
+        return "selected"
+    return ""
+
+
+def _suffix(variant: str) -> str:
+    return f"_{variant}" if variant else ""
 
 
 def _run(cmd: list[str], log_path: Path, cwd: Path) -> int:
@@ -106,8 +140,8 @@ def _atomic_write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> No
     os.replace(tmp, path)
 
 
-def _protocol(args: argparse.Namespace) -> dict:
-    return {
+def _protocol(args: argparse.Namespace, variant: str = "") -> dict:
+    protocol = {
         "seed": int(args.seed),
         "fix_random_seed": True,
         "preprocess_profile": "full_frame",
@@ -118,6 +152,28 @@ def _protocol(args: argparse.Namespace) -> dict:
         "batch_size": int(args.batch_size),
         "eval_batch_size": int(args.eval_batch_size),
     }
+    # Keep the legacy 15-arm fingerprint byte-compatible so existing results
+    # still resume. Gate/variant runs get their own files and stricter marker.
+    if variant:
+        protocol.update(
+            {
+                "variant": variant,
+                "scenes": list(args.scenes),
+                "modes": list(args.modes),
+                "full_video_contract": "pooled_512",
+                "diversity_weight": (
+                    None
+                    if args.diversity_weight is None
+                    else float(args.diversity_weight)
+                ),
+                "diversity_margin": (
+                    None
+                    if args.diversity_margin is None
+                    else float(args.diversity_margin)
+                ),
+            }
+        )
+    return protocol
 
 
 def _load_rows(path: Path) -> list[dict]:
@@ -127,10 +183,13 @@ def _load_rows(path: Path) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
-def _prepare_resume(args: argparse.Namespace, out_root: Path) -> dict[tuple[str, str], dict]:
-    metrics_path = out_root / "loso_5x5_metrics.csv"
-    marker_path = out_root / "resume_manifest.json"
-    wanted = _protocol(args)
+def _prepare_resume(
+    args: argparse.Namespace, out_root: Path, variant: str
+) -> dict[tuple[str, str], dict]:
+    suffix = _suffix(variant)
+    metrics_path = out_root / f"loso_5x5_metrics{suffix}.csv"
+    marker_path = out_root / f"resume_manifest{suffix}.json"
+    wanted = _protocol(args, variant)
     marker_ok = False
     if marker_path.is_file():
         try:
@@ -141,7 +200,7 @@ def _prepare_resume(args: argparse.Namespace, out_root: Path) -> dict[tuple[str,
     rows = _load_rows(metrics_path)
     if rows and not marker_ok:
         backup = metrics_path.with_name(
-            f"loso_5x5_metrics.preexisting.{int(time.time())}.csv"
+            f"loso_5x5_metrics{suffix}.preexisting.{int(time.time())}.csv"
         )
         shutil.move(str(metrics_path), str(backup))
         _log(f"protocol mismatch; moved old metrics to {backup}")
@@ -178,23 +237,24 @@ def _find_training_checkpoint(
 
 
 def _publish_checkpoint(
-    src: Path, flat_dir: Path, scene: str, mode: str
+    src: Path, flat_dir: Path, scene: str, mode: str, variant_suffix: str = ""
 ) -> dict:
     flat_dir.mkdir(parents=True, exist_ok=True)
-    dst = flat_dir / f"{scene}_{mode}.pt"
+    stem = f"{scene}_{mode}{variant_suffix}"
+    dst = flat_dir / f"{stem}.pt"
     if dst.resolve() != src.resolve():
         shutil.copy2(src, dst)
     run_dir = src.parent.parent
-    marker = flat_dir / f"{scene}_{mode}.run_dir"
+    marker = flat_dir / f"{stem}.run_dir"
     marker.write_text(str(run_dir.resolve()) + "\n", encoding="utf-8")
     for name in ("norm_bounds.json", "cor_fm_updated.yml", "cor_fm.yml", "config.yml"):
         source = run_dir / name
         if source.is_file():
-            suffix = source.suffix
-            if suffix == ".json":
-                target = flat_dir / f"{scene}_{mode}_norm_bounds.json"
+            source_suffix = source.suffix
+            if source_suffix == ".json":
+                target = flat_dir / f"{stem}_norm_bounds.json"
             else:
-                target = flat_dir / f"{scene}_{mode}{suffix}"
+                target = flat_dir / f"{stem}{source_suffix}"
             shutil.copy2(source, target)
             break
     return {
@@ -223,7 +283,9 @@ def _read_eval_row(eval_csv: Path, checkpoint: str) -> dict:
     }
 
 
-def _write_metrics(out_root: Path, rows: dict[tuple[str, str], dict]) -> None:
+def _write_metrics(
+    out_root: Path, rows: dict[tuple[str, str], dict], variant_suffix: str = ""
+) -> None:
     ordered = []
     for scene in SCENES:
         for mode in MODES:
@@ -242,21 +304,29 @@ def _write_metrics(out_root: Path, rows: dict[tuple[str, str], dict]) -> None:
                     "checkpoint": "",
                 }
             ordered.append({key: row.get(key, "") for key in METRIC_FIELDS})
-    _atomic_write_csv(out_root / "loso_5x5_metrics.csv", list(METRIC_FIELDS), ordered)
+    _atomic_write_csv(
+        out_root / f"loso_5x5_metrics{variant_suffix}.csv", list(METRIC_FIELDS), ordered
+    )
 
 
-def _write_per_agent(out_root: Path) -> int:
+def _write_per_agent(out_root: Path, variant_suffix: str = "") -> int:
     raw_dir = out_root / "per_agent_raw"
     fields = ["fold", "mode", "window_id", "agent_id", "ade_min", "fde_min"]
     rows: list[dict] = []
     for scene in SCENES:
         for mode in MODES:
-            path = raw_dir / f"{scene}_{mode}.csv"
+            path = raw_dir / f"{scene}_{mode}{variant_suffix}.csv"
             if path.is_file():
                 with path.open("r", newline="", encoding="utf-8") as fh:
                     rows.extend(csv.DictReader(fh))
-    rows.sort(key=lambda r: (r.get("fold", ""), r.get("mode", ""), int(r.get("window_id", -1))))
-    _atomic_write_csv(out_root / "per_agent_metrics.csv", fields, rows)
+    rows.sort(
+        key=lambda r: (
+            r.get("fold", ""),
+            r.get("mode", ""),
+            int(r.get("window_id", -1)),
+        )
+    )
+    _atomic_write_csv(out_root / f"per_agent_metrics{variant_suffix}.csv", fields, rows)
     return len(rows)
 
 
@@ -271,34 +341,79 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--eval-batch-size", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--scenes",
+        default=",".join(SCENES),
+        help="Comma-separated held-out scenes to run (default: all five).",
+    )
+    parser.add_argument(
+        "--modes",
+        default=",".join(MODES),
+        help="Comma-separated video modes to run (default: off,static,full).",
+    )
+    parser.add_argument(
+        "--variant",
+        default="",
+        help="Artifact namespace for gate runs (e.g. pooled, pooled_div).",
+    )
+    parser.add_argument("--diversity-weight", type=float, default=None)
+    parser.add_argument("--diversity-margin", type=float, default=None)
     parser.add_argument("--retrain", action="store_true")
     args = parser.parse_args()
+    args.scenes = _parse_csv_list(args.scenes, SCENES, "--scenes")
+    args.modes = _parse_csv_list(args.modes, MODES, "--modes")
 
     repo = _REPO_ROOT
     data_dir = Path(args.data_dir).expanduser().resolve()
     features_root = Path(args.features_root).expanduser().resolve()
-    run_root = (repo / args.run_root).resolve() if not Path(args.run_root).is_absolute() else Path(args.run_root).resolve()
-    out_root = (repo / args.out_root).resolve() if not Path(args.out_root).is_absolute() else Path(args.out_root).resolve()
-    cfg_path = (repo / args.cfg).resolve() if not Path(args.cfg).is_absolute() else Path(args.cfg).resolve()
-    for name, path in (("data dir", data_dir), ("features root", features_root), ("config", cfg_path)):
+    run_root = (
+        (repo / args.run_root).resolve()
+        if not Path(args.run_root).is_absolute()
+        else Path(args.run_root).resolve()
+    )
+    out_root = (
+        (repo / args.out_root).resolve()
+        if not Path(args.out_root).is_absolute()
+        else Path(args.out_root).resolve()
+    )
+    cfg_path = (
+        (repo / args.cfg).resolve()
+        if not Path(args.cfg).is_absolute()
+        else Path(args.cfg).resolve()
+    )
+    for name, path in (
+        ("data dir", data_dir),
+        ("features root", features_root),
+        ("config", cfg_path),
+    ):
         if not path.exists():
             raise FileNotFoundError(f"{name} does not exist: {path}")
 
     for sub in ("checkpoints", "logs", "test_metrics", "per_agent_raw"):
         (out_root / sub).mkdir(parents=True, exist_ok=True)
 
-    resume = _prepare_resume(args, out_root)
+    variant = _artifact_variant(args)
+    suffix = _suffix(variant)
+    scenes = args.scenes
+    modes = args.modes
+    _log(
+        f"selection: scenes={','.join(scenes)} modes={','.join(modes)} "
+        f"variant={variant or 'baseline'} suffix={suffix or '(none)'}"
+    )
+
+    resume = _prepare_resume(args, out_root, variant)
     rows: dict[tuple[str, str], dict] = {}
     for key, row in resume.items():
-        if key[0] in SCENES and key[1] in MODES:
+        if key[0] in scenes and key[1] in modes:
             rows[key] = row
 
-    for scene in SCENES:
-        for mode in MODES:
+    for scene in scenes:
+        for mode in modes:
             key = (scene, mode)
-            ckpt = out_root / "checkpoints" / f"{scene}_{mode}.pt"
-            eval_csv = out_root / "test_metrics" / f"{scene}_{mode}.csv"
-            per_agent_csv = out_root / "per_agent_raw" / f"{scene}_{mode}.csv"
+            stem = f"{scene}_{mode}{suffix}"
+            ckpt = out_root / "checkpoints" / f"{stem}.pt"
+            eval_csv = out_root / "test_metrics" / f"{stem}.csv"
+            per_agent_csv = out_root / "per_agent_raw" / f"{stem}.csv"
             done = (
                 not args.retrain
                 and rows.get(key, {}).get("status") == "ok"
@@ -317,17 +432,31 @@ def main() -> None:
                 train_cmd = [
                     sys.executable,
                     str(repo / "fm_eth.py"),
-                    "--cfg", str(cfg_path),
-                    "--subset", scene,
-                    "--video_mode", mode,
-                    "--epochs", str(args.epochs),
-                    "--batch_size", str(args.batch_size),
-                    "--data_dir", str(data_dir),
-                    "--video_features_root", str(features_root),
+                    "--cfg",
+                    str(cfg_path),
+                    "--subset",
+                    scene,
+                    "--video_mode",
+                    mode,
+                    "--epochs",
+                    str(args.epochs),
+                    "--batch_size",
+                    str(args.batch_size),
+                    "--data_dir",
+                    str(data_dir),
+                    "--video_features_root",
+                    str(features_root),
                     "--fix_random_seed",
-                    "--seed", str(args.seed),
+                    "--seed",
+                    str(args.seed),
                 ]
-                rc = _run(train_cmd, out_root / "logs" / f"{scene}_{mode}_train.log", repo)
+                if variant:
+                    train_cmd += ["--exp", variant]
+                if args.diversity_weight is not None:
+                    train_cmd += ["--diversity-weight", str(args.diversity_weight)]
+                if args.diversity_margin is not None:
+                    train_cmd += ["--diversity-margin", str(args.diversity_margin)]
+                rc = _run(train_cmd, out_root / "logs" / f"{stem}_train.log", repo)
                 if rc != 0:
                     rows[key] = {
                         "held_out_scene": scene,
@@ -341,7 +470,7 @@ def main() -> None:
                         "status": "train_failed",
                         "checkpoint": "",
                     }
-                    _write_metrics(out_root, rows)
+                    _write_metrics(out_root, rows, suffix)
                     continue
                 source = _find_training_checkpoint(run_root, scene, mode, started)
                 if source is None:
@@ -349,7 +478,9 @@ def main() -> None:
                         f"Training finished but no checkpoint found for {scene}/{mode} "
                         f"under {run_root} (newer than run start)"
                     )
-                info = _publish_checkpoint(source, out_root / "checkpoints", scene, mode)
+                info = _publish_checkpoint(
+                    source, out_root / "checkpoints", scene, mode, suffix
+                )
                 _log(
                     f"checkpoint {scene}/{mode}: {info['checkpoint']} "
                     f"step={info['step']} sha256={info['sha256'][:12]}"
@@ -364,21 +495,34 @@ def main() -> None:
             eval_cmd = [
                 sys.executable,
                 str(repo / "tools" / "eval_eth_transfer.py"),
-                "--cfg", str(cfg_path),
-                "--ckpt", info["checkpoint"],
-                "--data-dir", str(data_dir),
-                "--features-root", str(features_root),
-                "--norm-scene", scene,
-                "--eval-scene", scene,
-                "--split", "test",
-                "--video-mode", mode,
-                "--batch-size", str(args.eval_batch_size),
-                "--seed", str(args.seed),
-                "--condition", "baseline",
-                "--out", str(out_root / "test_metrics" / f"{scene}_{mode}"),
-                "--per-agent-out", str(per_agent_csv),
+                "--cfg",
+                str(cfg_path),
+                "--ckpt",
+                info["checkpoint"],
+                "--data-dir",
+                str(data_dir),
+                "--features-root",
+                str(features_root),
+                "--norm-scene",
+                scene,
+                "--eval-scene",
+                scene,
+                "--split",
+                "test",
+                "--video-mode",
+                mode,
+                "--batch-size",
+                str(args.eval_batch_size),
+                "--seed",
+                str(args.seed),
+                "--condition",
+                "baseline",
+                "--out",
+                str(out_root / "test_metrics" / stem),
+                "--per-agent-out",
+                str(per_agent_csv),
             ]
-            rc = _run(eval_cmd, out_root / "logs" / f"{scene}_{mode}_eval.log", repo)
+            rc = _run(eval_cmd, out_root / "logs" / f"{stem}_eval.log", repo)
             if rc != 0:
                 rows[key] = {
                     "held_out_scene": scene,
@@ -392,7 +536,7 @@ def main() -> None:
                     "status": "eval_failed",
                     "checkpoint": info["checkpoint"],
                 }
-                _write_metrics(out_root, rows)
+                _write_metrics(out_root, rows, suffix)
                 continue
 
             row = _read_eval_row(eval_csv, info["checkpoint"])
@@ -404,14 +548,15 @@ def main() -> None:
                 }
             )
             rows[key] = row
-            _write_metrics(out_root, rows)
-            _write_per_agent(out_root)
+            _write_metrics(out_root, rows, suffix)
+            _write_per_agent(out_root, suffix)
             _log(f"DONE {scene}/{mode}: ADE={row['ade_min']} FDE={row['fde_min']}")
 
-    _write_metrics(out_root, rows)
-    n_rows = _write_per_agent(out_root)
+    _write_metrics(out_root, rows, suffix)
+    n_rows = _write_per_agent(out_root, suffix)
     ok = sum(1 for row in rows.values() if row.get("status") == "ok")
-    _log(f"matrix complete: {ok}/15 ok, {n_rows} per-agent rows")
+    selected = len(scenes) * len(modes)
+    _log(f"matrix complete: {ok}/{selected} ok, {n_rows} per-agent rows")
 
 
 if __name__ == "__main__":
