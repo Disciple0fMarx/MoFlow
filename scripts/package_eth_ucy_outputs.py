@@ -136,12 +136,15 @@ def build(args: argparse.Namespace) -> dict:
     cfg_path = Path(args.cfg).expanduser().resolve()
     if not cfg_path.is_absolute():
         cfg_path = (repo / cfg_path).resolve()
-    figures_src = Path(args.figures_dir).expanduser().resolve()
+    figures_src = Path(args.figures_dir).expanduser()
     if not figures_src.is_absolute():
-        figures_src = (out_root / args.figures_dir).resolve()
-    logs_src = Path(args.logs_dir).expanduser().resolve()
+        figures_src = out_root / figures_src
+    figures_src = figures_src.resolve()
+
+    logs_src = Path(args.logs_dir).expanduser()
     if not logs_src.is_absolute():
-        logs_src = (out_root / args.logs_dir).resolve()
+        logs_src = out_root / logs_src
+    logs_src = logs_src.resolve()
 
     if package.exists():
         shutil.rmtree(package)
@@ -249,11 +252,23 @@ def build(args: argparse.Namespace) -> dict:
     n_figures = _copy_tree(figures_src, package / "figures")
 
     for src, dst in (
-        (features_root / "rebuild_summary.json", package / "audit" / "feature_rebuild_summary.json"),
-        (features_root / "required_frame_ids.json", package / "audit" / "required_frame_ids.json"),
-        (logs_src / "feature_preflight.json", package / "audit" / "feature_preflight.json"),
+        (
+            features_root / "rebuild_summary.json",
+            package / "audit" / "feature_rebuild_summary.json",
+        ),
+        (
+            features_root / "required_frame_ids.json",
+            package / "audit" / "required_frame_ids.json",
+        ),
+        (
+            logs_src / "feature_preflight.json",
+            package / "audit" / "feature_preflight.json",
+        ),
         (out_root / "resume_manifest.json", package / "audit" / "resume_manifest.json"),
-        (out_root / "pipeline_manifest.json", package / "audit" / "pipeline_manifest.json"),
+        (
+            out_root / "pipeline_manifest.json",
+            package / "audit" / "pipeline_manifest.json",
+        ),
     ):
         _copy_file(src, dst)
 
