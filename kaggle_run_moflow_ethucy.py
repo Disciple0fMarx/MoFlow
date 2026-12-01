@@ -21,10 +21,13 @@ if _subsets_env is None:
 SUBSETS = [s.strip() for s in _subsets_env.split(",") if s.strip()]
 VIDEO_MODES = [m.strip() for m in os.environ.get("VIDEO_MODES", "off,static,full").split(",") if m.strip()]
 RUN_EVAL = os.environ.get("RUN_EVAL", "1") == "1"
-EPOCHS = os.environ.get("EPOCHS", "80")
-BATCH_SIZE = os.environ.get("BATCH_SIZE", "64")
+EPOCHS = os.environ.get("EPOCHS", "64")
+BATCH_SIZE = os.environ.get("BATCH_SIZE", "32")
 RUN_M5 = os.environ.get("RUN_M5", "0") == "1"
 BUILD_FEATURES = os.environ.get("BUILD_FEATURES", "").strip().lower()
+SEED = os.environ.get("SEED", "42")
+FIX_SEED = os.environ.get("FIX_SEED", "1") == "1"
+FEATURES_PROFILE = os.environ.get("FEATURES_PROFILE", "full_frame")
 
 
 def run_cmd(cmd, cwd=None, check=True):
@@ -202,7 +205,7 @@ def main():
     features_root = find_features_root()
     if build_features:
         features_root = KAGGLE_WORK / "features" / "resnet18"
-        run_cmd([sys.executable, "-m", "video_encoder.scripts.build_ethucy_features", "--frames-root", str(repo_dir / "data" / "eth_ucy"), "--out", str(features_root), "--stride", "10"])
+        run_cmd([sys.executable, "-m", "scripts.rebuild_ethucy_features", "--frames-root", str(data_dir), "--out", str(features_root), "--purge", "--preprocess-profile", FEATURES_PROFILE])
     elif needs_features and features_root is None:
         raise SystemExit("Video modes requested but no features/resnet18/*.npy found under /kaggle/input")
 
@@ -225,6 +228,8 @@ def main():
                 continue
             print(f"\n--- Training held_out={subset} video_mode={video_mode} ---", flush=True)
             cmd = [sys.executable, "fm_eth.py", "--cfg", "cfg/eth_ucy/cor_fm.yml", "--subset", subset, "--video_mode", video_mode, "--epochs", EPOCHS, "--batch_size", BATCH_SIZE, "--data_dir", str(data_dir)]
+            if FIX_SEED:
+                cmd.extend(["--fix_random_seed", "--seed", SEED])
             if features_root is not None: cmd.extend(["--video_features_root", str(features_root)])
             train_result = run_cmd(cmd, check=False)
             if train_result.returncode != 0:

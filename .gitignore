@@ -218,4 +218,5 @@ report/research/
 kaggle_outputs*/
 *.bundle
 *-outputs.zip
+*_outputs.zip
 loso_visualizations*.zip
