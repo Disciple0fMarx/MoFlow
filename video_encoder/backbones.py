@@ -22,25 +22,47 @@ def _resnet(name: str) -> tuple[nn.Module, int]:
     return m, dim
 
 
-def build_backbone(name: str = "resnet18") -> tuple[nn.Module, int, Callable]:
-    """Return (model, feature_dim, preprocess_fn).
+IMAGENET_MEAN = [0.485, 0.456, 0.406]
+IMAGENET_STD = [0.229, 0.224, 0.225]
 
-    preprocess_fn takes a PIL.Image and returns a normalized 3xHxW float tensor.
+
+def build_preprocess(profile: str = "centercrop") -> Callable:
+    """Return a PIL.Image -> normalized 3xHxW tensor preprocessing pipeline.
+
+    ``centercrop`` preserves the historical ImageNet ResNet-18 protocol
+    (Resize(256) -> CenterCrop(224)).  ``full_frame`` keeps the whole image,
+    resizing only the shorter edge to 224 so the aspect ratio is preserved.
     """
     from torchvision import transforms
 
+    common = [
+        transforms.ToTensor(),
+        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+    ]
+    if profile == "centercrop":
+        return transforms.Compose(
+            [transforms.Resize(256), transforms.CenterCrop(224), *common]
+        )
+    if profile == "full_frame":
+        return transforms.Compose([transforms.Resize(224), *common])
+    raise ValueError(
+        f"Unknown preprocess profile '{profile}'. "
+        "Supported: 'centercrop', 'full_frame'."
+    )
+
+
+def build_backbone(
+    name: str = "resnet18", preprocess_profile: str = "centercrop"
+) -> tuple[nn.Module, int, Callable]:
+    """Return (model, feature_dim, preprocess_fn).
+
+    preprocess_fn takes a PIL.Image and returns a normalized 3xHxW float tensor.
+    ``preprocess_profile`` selects the spatial preprocessing; the default keeps
+    the historical CenterCrop protocol so existing (e.g. SDD) runs are unchanged.
+    """
     if name in ("resnet18", "resnet50"):
         model, dim = _resnet(name)
-        preprocess = transforms.Compose(
-            [
-                transforms.Resize(256),
-                transforms.CenterCrop(224),
-                transforms.ToTensor(),
-                transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
-                ),
-            ]
-        )
+        preprocess = build_preprocess(preprocess_profile)
     else:
         raise ValueError(
             f"Unknown backbone '{name}'. Supported: resnet18, resnet50."

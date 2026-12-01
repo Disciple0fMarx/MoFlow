@@ -336,7 +336,10 @@ class FlowMatcher(nn.Module):
         # define the time steps to print
         num_prints = 10
         if len(t_ls) > num_prints:
-            print_times = t_ls[::self.sampling_steps // num_prints]
+            # Euler keeps ``t_ls`` as an ndarray; ``list`` lets us append the
+            # final timestep (lin_poly already stores a list). This matters
+            # for inference-only S=20/S=40 probes, where sampling_steps > 10.
+            print_times = list(t_ls[::self.sampling_steps // num_prints])
             if t_ls[-1] not in print_times:
                 print_times.append(t_ls[-1])
         else:
