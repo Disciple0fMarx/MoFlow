@@ -129,7 +129,7 @@ python test_integrated_encoder.py
    - Conversion: Use `world_to_pixel()` method in dataloader
 3. **Crop Extraction**: 
    - Agent-centric crops are extracted around each agent's position
-   - Default size: 64×64 pixels (configurable)
+   - Default size: 96×96 pixels (configurable; 64 for the ablation)
    - Edge handling: Zero-padding when crops exceed image boundaries
 4. **Feature Consistency**: Ensure all video features (global and agent) use the same backbone and preprocessing
 

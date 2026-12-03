@@ -208,6 +208,13 @@ def load_trajectories(data_root: Optional[str], subset: str) -> Dict:
     grid. UCY scenes use ``annotation.vsp`` + ``H.txt`` because their
     ``obsmat.txt`` was produced with the legacy ``H-old``/``H-cam`` homography
     and is not aligned with the video/``H.txt`` frame.
+
+    Note on ``zara1``: ``H.txt`` here is the **annotation pixel -> world**
+    matrix and defines the benchmark world frame; it is intentionally *not*
+    replaced by the video-projection override in
+    :data:`utils.eth_ucy_geometry.SCENE_VIDEO_H_OVERRIDES`.  That override is
+    only for world -> video-pixel crops.  Verify this split on a machine with
+    ``annotation.vsp`` via ``python tools/verify_vsp_zara1.py --data-root <root>``.
     """
     scene = load_scene_data(data_root, subset)
     scene_dir = scene["scene_dir"]
@@ -250,6 +257,9 @@ def load_trajectories(data_root: Optional[str], subset: str) -> Dict:
                 f"UCY scene '{subset}' requires annotation.vsp, but none was found "
                 f"under {scene['scene_path']}"
             )
+        # Annotation pixel -> world uses the raw scene H.txt (benchmark world
+        # frame).  Do not substitute the video-projection override here; see
+        # the note in this function's docstring.
         traj = _parse_vsp_to_world(vsp_path, H)
         source = "annotation.vsp+H.txt"
 

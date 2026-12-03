@@ -23,7 +23,7 @@ run_full_suite.sh            orchestrator: BOTH angles + supervisor layout
 | Q1 | Gain comes from z_vid? | `02_zvid_attribution.sh` | ADE/FDE under baseline / zeroed / permuted `z_video_global` on the *same* seeded noise; `d_traj`/`d_ade` deltas per scene |
 | Q2 | Gain matrix diagonal? | `03_transfer_matrix.sh` | 8×8 and gain matrices; diag = LOSO effect, off-diag = transferable component |
 | Q3 | Strict LOSO protocol + ETH/UCY reproducibility | built into every script + `PROVENANCE.md` | per-run dir per held-out scene, fixed seeds, sampling schedule, git SHA recorded |
-| Q4 | Justify the 64×64 crop | `docs/Q4_crop_size_design_note.md` (+ staged copies under `q4/`) | crop size is a hyperparameter of the agent crop path (`AGENT_CROP_SIZE`), **inactive in this suite** (global scene-video channel only); the note states the rationale + when it becomes live |
+| Q4 | Justify the 96×96 crop | `docs/Q4_crop_size_design_note.md` (+ staged copies under `q4/`) | crop size is a hyperparameter of the agent crop path (`AGENT_CROP_SIZE`), **inactive in this suite** (global scene-video channel only); the note states the rationale + when it becomes live |
 | Q5 | Draw gain by scene ↔ complex geometry? | `04_gain_geometry.sh` | per-scene mean gain table, ranked; low-gain scenes cross-referenced with non-linear/roundabout corridors |
 | Q6 | Video vs mere visual info? | `01_video_mode_ablation.sh` | off / static / full ADE — isolates per-window visual *content* from any-image conditioning |
 | Q7 | Roundabout exit = intent? | `04_gain_geometry.sh` `--scene deathCircle` | gain-ranked roundabout windows + multi-hypothesis renders |

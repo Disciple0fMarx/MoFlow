@@ -65,7 +65,7 @@ MODEL:
         # The read-only $SDD_ROOT/features/resnet18 must never be used for
         # feature loading. Research scripts override this with FEATURES_ROOT.
         VIDEO_FEATURES_ROOT: "/home/efrei_stage/Desktop/MoFlow/features/resnet18"
-        AGENT_CROP_SIZE: [64, 64] # [height, width] for crops
+        AGENT_CROP_SIZE: [96, 96] # [height, width] for crops; 64 for the ablation
         RESNET_FREEZE_BLOCKS: 2   # Frozen ResNet blocks
         SPATIAL_DROPOUT_RATE: 0.5 # Dropout after backbone
         AGENT_ENCODER_CHUNK_SIZE: 32  # micro-batch images per backbone forward (OOM/cuDNN guard)

@@ -44,7 +44,7 @@ Preview table so a reader gets the spine before the detail.
 | Q1 | Is the gain from `z_vid`? | <…> | ΔADE (zeroed/permuted vs baseline) | `q1/<scene>_attrib.csv` · Fig Q1.1–Q1.2 |
 | Q2 | Is the 8×8 matrix diagonal (transferable)? | <…> | diag vs off-diag gain | `q2_transfer_gain.csv` · Fig Q2.1 |
 | Q3 | Strict LOSO + reproducibility? | <…> | protocol audit | `PROVENANCE.md` · Fig Q3.1 |
-| Q4 | Why a 64×64 crop? | <…> | design note (inactive in global suite) | `Q4_crop_size_design_note.md` · Fig Q4.1 |
+| Q4 | Why a 96×96 crop? | <…> | design note (inactive in global suite) | `Q4_crop_size_design_note.md` · Fig Q4.1 |
 | Q5 | Does gain track scene geometry? | <…> | per-scene mean gain | `q4_scene_gain_summary.csv` · Fig Q5.1–Q5.2 |
 | Q6 | Video vs. mere visual info? | <…> | off/static/full ADE | `q6_video_mode_ade.csv` · Fig Q6.1–Q6.3 |
 | Q7 | Roundabout exit = intent? | <…> | qualitative | `q4/figs/*` · Fig Q7.1 |
@@ -107,7 +107,7 @@ Each as: **Claim → Method → Metric (table) → Figure → Interpretation →
   → `report/research/q3/*` + `report/research/features/PROVENANCE*.md`.
 - Answer: <…>.
 
-### Q4 — Justifying the 64×64 crop  [design]  `[ ]`
+### Q4 — Justifying the 96×96 crop  [design]  `[ ]`
 - Note: crop path is **inactive** in the global-video suite; state rationale +
   when it activates.
 - **Fig Q4.1 — Crop design schematic**; **Table Q4.1 — config snapshot**

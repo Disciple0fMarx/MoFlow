@@ -88,7 +88,7 @@ class SDDAgentCentricDataset(SDDGlobalDataset):
         sdd_root=None,
         held_out_scene: str | None = None,
         split: str | None = None,
-        crop_size: int = 64,
+        crop_size: int = 96,
         padding: int = 0,
         drop_lost: bool = False,
     ) -> None:
@@ -173,7 +173,8 @@ def parse_args() -> argparse.Namespace:
         choices=SDD_SCENES,
         help="LOSO held-out scene. Required at runtime.",
     )
-    p.add_argument("--crop_size", default=64, type=int)
+    p.add_argument("--crop_size", default=None, type=int,
+                   help="Agent-crop side in px; defaults to config AGENT_CROP_SIZE (96).")
     p.add_argument("--padding", default=0, type=int)
     p.add_argument(
         "--drop_lost",
@@ -309,7 +310,11 @@ def init_basics(args: argparse.Namespace) -> tuple[Config, object, SummaryWriter
     cfg.MODEL.CONTEXT_ENCODER.USE_VIDEO = False
     cfg.MODEL.CONTEXT_ENCODER.USE_AGENT_VIDEO = True
     cfg.MODEL.CONTEXT_ENCODER.USE_TRI_MODAL_FUSION = True
-    cfg.MODEL.CONTEXT_ENCODER.AGENT_CROP_SIZE = [args.crop_size, args.crop_size]
+    crop_size = args.crop_size
+    if crop_size is None:
+        crop_size = int(cfg.MODEL.CONTEXT_ENCODER.AGENT_CROP_SIZE[0])
+    cfg.MODEL.CONTEXT_ENCODER.AGENT_CROP_SIZE = [crop_size, crop_size]
+    args.crop_size = crop_size
     cfg.MODEL.CONTEXT_ENCODER.AGENT_ENCODER_TYPE = args.agent_encoder
 
     tag += f"SDD_ho{args.held_out_scene}_agent"

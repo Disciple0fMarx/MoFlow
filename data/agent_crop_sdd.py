@@ -117,9 +117,10 @@ A_GENERATED = 8
 A_LABEL = 9
 
 # Default crop footprint (pixels). The encoder is designed to be crop-size
-# agnostic (it does not hardcode an input resolution), so 64x64 is only a
-# sensible default and can be overridden per-dataset.
-DEFAULT_CROP_SIZE = 64
+# agnostic (it does not hardcode an input resolution), so 96x96 is the empirical
+# default (see docs/Q4_crop_size_design_note.md) and can be overridden
+# per-dataset / with --crop_size (64 preserves the earlier ablation).
+DEFAULT_CROP_SIZE = 96
 DEFAULT_PADDING = 0
 DEFAULT_OBS_FRAMES = 8
 

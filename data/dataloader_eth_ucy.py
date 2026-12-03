@@ -407,7 +407,7 @@ class ETHDataset(object):
             getattr(cfg.MODEL.CONTEXT_ENCODER, "USE_AGENT_VIDEO", False)
         )
         self.agent_crop_size = getattr(
-            cfg.MODEL.CONTEXT_ENCODER, "AGENT_CROP_SIZE", [64, 64]
+            cfg.MODEL.CONTEXT_ENCODER, "AGENT_CROP_SIZE", [96, 96]
         )
         self.z_video_global = None
         if self.use_video:

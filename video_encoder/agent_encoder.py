@@ -187,7 +187,7 @@ class CompactAgentVideoEncoder(nn.Module):
     A compact stack of 3x3 2D convolutions + max-pool + global-average-pool
     that maps small crops to ``[B, A, T_obs, D]`` visual tokens.  No external
     ImageNet weights, so it is robust when pretraining weights are unavailable
-    on the lab machine.  Suitable for running directly on the 64x64 crops from
+    on the lab machine.  Suitable for running directly on the 96x96 crops from
     :func:`data.agent_crop_sdd.extract_agent_crops`.
 
     ``forward(video_crops)`` accepts any crop resolution >= 8 and returns

@@ -64,7 +64,7 @@ MODEL:
         # --- agent-centric video and tri-modal fusion ---
         USE_AGENT_VIDEO: False     # set True to enable agent-centric video encoder
         USE_TRI_MODAL_FUSION: False # set True to enable tri-modal cascaded cross-attention fusion
-        AGENT_CROP_SIZE: [64, 64]  # [height, width] for agent-centric crops
+        AGENT_CROP_SIZE: [96, 96]  # [height, width] for agent-centric crops; 64 for the ablation
         RESNET_FREEZE_BLOCKS: 2    # number of initial ResNet blocks to freeze
         SPATIAL_DROPOUT_RATE: 0.5  # dropout rate after backbone features
  

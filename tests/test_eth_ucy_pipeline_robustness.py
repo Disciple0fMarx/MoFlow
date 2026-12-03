@@ -33,7 +33,7 @@ from data.dataloader_eth_ucy import ETHDataset, seq_collate_eth
 from utils.eth_ucy_geometry import (ANNOTATION_STEP, SCENE_RESOLUTIONS,
                                     annotation_step, assert_temporal_alignment,
                                     observed_frame_ids, scene_video_path,
-                                    temporal_anchor_frame,
+                                    temporal_anchor_frame, video_homography,
                                     video_index_for_frame, world_to_pixel)
 from utils.norm_bounds import (NormBoundsError, bounds_from_cfg,
                                load_norm_bounds_from_run)
@@ -228,8 +228,11 @@ def test_centered_flip_mapping_uses_authoritative_formula(scene):
     _require_assets()
     world = _load_raw_world(scene)
     H = _load_H(scene)
+    # world->video uses the verified per-scene calibration (zara1 overrides the
+    # upstream annotation matrix); see SCENE_VIDEO_H_OVERRIDES.
+    M = video_homography(scene, H)
     width, height = SCENE_RESOLUTIONS[scene]
-    hom = (np.linalg.inv(H) @ np.c_[world, np.ones(len(world))].T).T
+    hom = (np.linalg.inv(M) @ np.c_[world, np.ones(len(world))].T).T
     expected = np.c_[
         hom[:, 0] / hom[:, 2] + width / 2.0, height / 2.0 - hom[:, 1] / hom[:, 2]
     ]

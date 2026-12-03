@@ -316,6 +316,15 @@ def parse_config():
         help="Strict TU-Clausthal raw root; takes precedence over --data_dir.",
     )
     parser.add_argument("--no_video", action="store_true")
+    parser.add_argument(
+        "--crop_size",
+        type=int,
+        default=None,
+        help=(
+            "Override MODEL.CONTEXT_ENCODER.AGENT_CROP_SIZE with [N, N] for the "
+            "agent-centric crop ablation (e.g. 64 vs the 96 default)."
+        ),
+    )
 
     return parser.parse_args()
 
@@ -407,6 +416,15 @@ def init_basics(args):
             tag += f"_DO{args.dropout}"
             cfg.MODEL.CONTEXT_ENCODER.DROPOUT_OF_ATTN = args.dropout
             cfg.MODEL.MOTION_DECODER.DROPOUT_OF_ATTN = args.dropout
+
+        if args.crop_size is not None:
+            if args.crop_size <= 0:
+                raise ValueError(f"--crop_size must be positive, got {args.crop_size}")
+            tag += f"_C{args.crop_size}"
+            cfg.MODEL.CONTEXT_ENCODER.AGENT_CROP_SIZE = [
+                args.crop_size,
+                args.crop_size,
+            ]
         return cfg, tag
 
     cfg, tag = _update_architecture_params(args, cfg, tag)

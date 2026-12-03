@@ -1,3 +1,19 @@
+# zara1 upstream OpenTraj/TU-Clausthal UCY/zara01/H.txt (annotation pixel -> world metres).
+#
+# WARNING: this matrix does not align with the released zara1.avi.  Projecting
+# world coordinates through inv(H) puts pedestrian centres ~40 px away from the
+# nearest moving pixel (median over three deterministic frames), i.e. agent
+# crops land on background.  It is preserved unchanged here because it defines
+# the benchmark world coordinate frame and is what the TU-Clausthal
+# annotation.vsp parser uses.
+#
+# World -> video-pixel projection for crops does NOT read this matrix directly:
+# utils/eth_ucy_geometry.py::SCENE_VIDEO_H_OVERRIDES substitutes the verified
+# zara2/univ calibration (≈1.6 px median / ≈3 px mean residual on zara1.avi).
+#
+# Verification on a machine with annotation.vsp:
+#   python tools/verify_vsp_zara1.py --data-root <tu_clausthal_root>
+# Regression test: tests/test_eth_ucy_crop_alignment.py
 -2.595651699999999840e-02 -5.157280400000000145e-18 7.838868099999996453e+00
 -1.095387399999999886e-03 2.166433000000000247e-02 5.566045600000004256e+00
 1.954012500000000506e-20 4.217141000000002596e-19 1.000000000000000444e+00
