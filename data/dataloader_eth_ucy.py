@@ -7,6 +7,14 @@ import numpy as np
 import torch
 from einops import rearrange
 
+from utils.agent_crops import (
+    AgentCropCacheError,
+    crop_agents_window,
+    load_scene_cache,
+    normalize_crop_size,
+    rebuild_command,
+    to_float_crops,
+)
 from utils.eth_ucy_geometry import (
     SCENE_RESOLUTIONS,
     annotation_step,
@@ -228,12 +236,14 @@ class ETHDataset(object):
         video_mode=None,
         video_dir=None,
         homography_dir=None,
+        crop_cache_dir=None,
     ):
         self.type = type
         self.imle = imle
         self.data_dir = data_dir
         self.video_dir = video_dir
         self.homography_dir = homography_dir
+        self.crop_cache_dir = crop_cache_dir
         self.subset = subset
         self.frame_ids = []
         self.video_mode = (
@@ -381,6 +391,7 @@ class ETHDataset(object):
         )
 
         self.rotate_aug = cfg.rotate and training
+        self.rotate = bool(cfg.rotate)
 
         if training:
             cfg.fut_traj_max = fut_traj.max()
@@ -570,6 +581,11 @@ class ETHDataset(object):
         self.H_inv = np.linalg.inv(self.H)
         self.orig_res = self.SCENE_RESOLUTIONS.get(subset, (720, 576))
 
+        # Persistent per-scene agent-crop cache (optional).  Initialised after
+        # scene_H/ped_ids exist so validation can compare the exact homography
+        # and key set this split will request.
+        self._init_agent_crop_cache()
+
     def __len__(self):
         return self.all_data.shape[0]
 
@@ -657,6 +673,9 @@ class ETHDataset(object):
                     else str(self.subset)
                 )
                 self.current_scene = scene
+                self.current_ped_id = (
+                    int(self.ped_ids[item]) if hasattr(self, "ped_ids") else None
+                )
                 agent_crops = self._extract_agent_crops(
                     past_traj_original_scale,
                     start_frame=int(self.frame_ids[item]),
@@ -725,6 +744,82 @@ class ETHDataset(object):
                     return candidate
         return str(scene_video_path(self.data_dir, scene))
 
+    def _init_agent_crop_cache(self):
+        """Open the persistent per-scene agent-crop cache (strict validation).
+
+        A configured cache is never silently ignored or partially used: every
+        scene this split touches is opened read-only and every crop key the
+        split will request is checked up front.  Any mismatch raises
+        :class:`AgentCropCacheError` with a rebuild command instead of falling
+        back to online decode (which would silently change training speed).
+        """
+        if not getattr(self, "crop_cache_dir", None):
+            self._crop_caches = None
+            self._crop_cache_root = None
+            return
+        if not self.use_agent_video:
+            raise AgentCropCacheError(
+                "crop_cache_dir was set but MODEL.CONTEXT_ENCODER.USE_AGENT_VIDEO "
+                "is False; refusing to ignore the cache silently."
+            )
+        if bool(getattr(self, "rotate", False)):
+            raise AgentCropCacheError(
+                "crop_cache_dir is incompatible with rotate=True: the deterministic "
+                "rotation changes the projected crop centres, so a cache built from "
+                "raw world coordinates would be wrong. Disable rotation or drop the "
+                f"cache. Rebuild: {rebuild_command(self.crop_cache_dir)}"
+            )
+        if not hasattr(self, "ped_ids"):
+            raise AgentCropCacheError(
+                "crop_cache_dir requires the raw TU-Clausthal dataset "
+                "(ped_ids/start_frames); this dataset type does not expose them."
+            )
+
+        root = os.path.expanduser(str(self.crop_cache_dir))
+        h, w = normalize_crop_size(self.agent_crop_size)
+        P = int(self.cfg.past_frames)
+        scenes = np.unique(np.asarray(self.scene_by_sample, dtype=object))
+
+        caches: dict[str, tuple[np.memmap, dict]] = {}
+        for scene_name in scenes:
+            scene_name = str(scene_name)
+            scene_dir = os.path.join(root, canonical_scene(scene_name))
+            crops, index = load_scene_cache(
+                scene_dir,
+                scene=scene_name,
+                crop_size=(h, w),
+                past_frames=P,
+                stride=annotation_step(scene_name),
+                rotate=False,
+                rotate_time_frame=0,
+                video_path=self._resolve_video_path(scene_name),
+                homography=self.scene_H[scene_name],
+            )
+            caches[scene_name] = (crops, index)
+
+        # Fail fast if any requested crop is absent from the cache.
+        missing = []
+        for i, (_fid, _pid, scene_name) in enumerate(
+            zip(self.frame_ids, self.ped_ids, self.scene_by_sample)
+        ):
+            key = (int(_fid), int(_pid), 0)
+            if key not in caches[str(scene_name)][1]:
+                missing.append((i, str(scene_name), key))
+                if len(missing) >= 5:
+                    break
+        if missing:
+            preview = ", ".join(
+                f"sample {i} scene '{sc}' key {key}" for i, sc, key in missing
+            )
+            raise AgentCropCacheError(
+                f"Agent-crop cache {root} is missing {len(missing)}+ requested "
+                f"crops (showing up to 5: {preview}). Rebuild: "
+                f"{rebuild_command(root)}"
+            )
+
+        self._crop_caches = caches
+        self._crop_cache_root = root
+
     def _extract_agent_crops(
         self,
         past_traj_original_scale,
@@ -736,6 +831,11 @@ class ETHDataset(object):
         ``video.avi`` is the sole visual source: no pre-extracted frame dumps,
         no frame-directory fallbacks, and no nearest-frame substitution.  Frames
         are read at the exact scene annotation stride for the observed window.
+
+        When a persistent crop cache is configured, the crop is read from the
+        precomputed ``uint8`` memmap instead of decoding the AVI; the geometry is
+        produced by the same :mod:`utils.agent_crops` helper, so the result is
+        bit-identical to the online path.
 
         Args:
             past_traj_original_scale: ``[A, P, 6]`` with absolute world ``xy`` first.
@@ -771,6 +871,29 @@ class ETHDataset(object):
                 f"Temporal anchor mismatch for scene={scene}: {frame_ids[-1]} != {anchor}"
             )
 
+        caches = getattr(self, "_crop_caches", None)
+        if caches is not None:
+            if A != 1:
+                raise AgentCropCacheError(
+                    "The persistent crop cache stores one agent window per sample "
+                    f"(A=1), got A={A}."
+                )
+            ped_id = getattr(self, "current_ped_id", None)
+            if ped_id is None:
+                raise AgentCropCacheError(
+                    "Persistent agent-crop lookup requires the sample's ped_id."
+                )
+            crops, index = caches[canonical_scene(scene)]
+            key = (int(start_frame), int(ped_id), 0)
+            row = index.get(key)
+            if row is None:
+                raise AgentCropCacheError(
+                    f"Agent-crop cache {self._crop_cache_root} has no key {key} "
+                    f"for scene '{scene}'. Rebuild: "
+                    f"{rebuild_command(self._crop_cache_root)}"
+                )
+            return to_float_crops(crops[row]).unsqueeze(0)
+
         video_path = self._resolve_video_path(scene)
         reader = get_video_reader(video_path)
         native_w, native_h = reader.size if reader.size is not None else (None, None)
@@ -785,33 +908,17 @@ class ETHDataset(object):
             world_xy, H, scene=scene, target_res=(native_w, native_h)
         ).reshape(A, P, 2)
 
-        crops = torch.zeros(A, P, 3, h, w, dtype=torch.float32)
-        for p in range(P):
-            frame_id = int(frame_ids[p])
-            video_index = video_index_for_frame(scene, frame_id)
-            frame = reader.read(video_index, color="rgb")
-            if frame.shape[0] != native_h or frame.shape[1] != native_w:
-                raise ValueError(
-                    f"Decoded frame {video_index} has shape {frame.shape[:2]}, "
-                    f"expected {(native_h, native_w)} for {video_path}"
-                )
-            for a in range(A):
-                px = int(round(float(pixels[a, p, 0])))
-                py = int(round(float(pixels[a, p, 1])))
-                x1, y1 = px - w // 2, py - h // 2
-                x2, y2 = x1 + w, y1 + h
+        def read_frame(frame_id: int) -> np.ndarray:
+            return reader.read(video_index_for_frame(scene, int(frame_id)), color="rgb")
 
-                canvas = np.zeros((h, w, 3), dtype=frame.dtype)
-                sx1, sy1 = max(0, x1), max(0, y1)
-                sx2, sy2 = min(native_w, x2), min(native_h, y2)
-                if sx2 > sx1 and sy2 > sy1:
-                    dx1, dy1 = sx1 - x1, sy1 - y1
-                    canvas[dy1 : dy1 + (sy2 - sy1), dx1 : dx1 + (sx2 - sx1)] = frame[
-                        sy1:sy2, sx1:sx2
-                    ]
-                crops[a, p] = torch.from_numpy(canvas).permute(2, 0, 1).float() / 255.0
-
-        return crops
+        crops = crop_agents_window(
+            read_frame,
+            pixels,
+            frame_ids,
+            (h, w),
+            expected_size=(native_w, native_h),
+        )
+        return to_float_crops(crops)
 
 
 class ETHDatasetSocialGAN:

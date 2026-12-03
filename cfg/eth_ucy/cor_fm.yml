@@ -68,6 +68,7 @@ MODEL:
         AGENT_CROP_SIZE: [96, 96]  # [height, width] for agent-centric crops; 64 for the ablation
         RESNET_FREEZE_BLOCKS: 2    # number of initial ResNet blocks to freeze
         SPATIAL_DROPOUT_RATE: 0.5  # dropout rate after backbone features
+        AGENT_CROP_CACHE_ROOT: null  # persistent per-scene crop memmap (see build_ethucy_crop_cache.py)
  
     MOTION_DECODER:
         NAME: MTRDecoder

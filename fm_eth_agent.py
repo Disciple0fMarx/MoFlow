@@ -53,6 +53,7 @@ from fm_eth import apply_diversity_params, resolve_data_dir
 from fm_sdd_agent import AgentTrainer
 from models.backbone_eth_ucy import ETHMotionTransformer
 from models.flow_matching import FlowMatcher
+from utils.agent_crops import cache_manifest_digest
 from utils.config import Config
 from utils.norm_bounds import (
     apply_bounds_to_cfg,
@@ -146,6 +147,13 @@ def parse_args() -> argparse.Namespace:
         default=None,
         type=int,
         help="Agent-crop side in px; defaults to config AGENT_CROP_SIZE (96).",
+    )
+    p.add_argument(
+        "--crop_cache_dir",
+        default=None,
+        type=str,
+        help="Persistent per-scene agent-crop memmap cache "
+        "(build with video_encoder.scripts.build_ethucy_crop_cache).",
     )
     p.add_argument(
         "--agent_encoder",
@@ -318,6 +326,17 @@ def build_cfg(args: argparse.Namespace) -> tuple[Config, str]:
     ctx.AGENT_CROP_SIZE = [int(crop_size), int(crop_size)]
     args.crop_size = int(crop_size)
 
+    crop_cache_dir = args.crop_cache_dir
+    if crop_cache_dir is None:
+        crop_cache_dir = ctx.get("AGENT_CROP_CACHE_ROOT", None)
+    if crop_cache_dir is not None:
+        crop_cache_dir = os.path.expanduser(str(crop_cache_dir))
+        ctx.AGENT_CROP_CACHE_ROOT = crop_cache_dir
+    args.crop_cache_dir = crop_cache_dir
+    cfg.AGENT_CROP_CACHE_ROOT = crop_cache_dir
+    if crop_cache_dir is not None:
+        tag += "_cc"
+
     if args.video_features_root is not None:
         ctx.VIDEO_FEATURES_ROOT = args.video_features_root
 
@@ -405,6 +424,10 @@ def build_provenance(
         "video_dir": str(args.video_dir) if args.video_dir else None,
         "homography_dir": str(args.homography_dir) if args.homography_dir else None,
         "video_features_root": str(ctx.get("VIDEO_FEATURES_ROOT", "features/resnet18")),
+        "crop_cache_dir": str(args.crop_cache_dir) if args.crop_cache_dir else None,
+        "crop_cache_manifest_sha256": (
+            cache_manifest_digest(args.crop_cache_dir) if args.crop_cache_dir else None
+        ),
     }
 
 
@@ -456,6 +479,7 @@ def build_data_loaders(cfg: Config, args: argparse.Namespace, data_dir: str):
         video_mode=cfg.MODEL.CONTEXT_ENCODER.VIDEO_MODE,
         video_dir=args.video_dir,
         homography_dir=args.homography_dir,
+        crop_cache_dir=getattr(args, "crop_cache_dir", None),
     )
     train_dset = ETHDataset(training=True, **common)
     test_dset = ETHDataset(training=False, **common)
