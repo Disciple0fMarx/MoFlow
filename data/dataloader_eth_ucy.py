@@ -11,6 +11,7 @@ from utils.eth_ucy_geometry import (
     SCENE_RESOLUTIONS,
     annotation_step,
     assert_temporal_alignment,
+    canonical_scene,
     observed_frame_ids,
     scene_video_path,
     temporal_anchor_frame,
@@ -225,10 +226,14 @@ class ETHDataset(object):
         imle=False,
         type="original",
         video_mode=None,
+        video_dir=None,
+        homography_dir=None,
     ):
         self.type = type
         self.imle = imle
         self.data_dir = data_dir
+        self.video_dir = video_dir
+        self.homography_dir = homography_dir
         self.subset = subset
         self.frame_ids = []
         self.video_mode = (
@@ -558,9 +563,9 @@ class ETHDataset(object):
             scene_names = np.asarray([subset] * self.all_data.shape[0], dtype=object)
         for scene_name in np.unique(scene_names):
             scene_name = str(scene_name)
-            self.scene_H[scene_name] = load_scene_data(data_dir, scene_name)["H"]
+            self.scene_H[scene_name] = self._load_scene_homography(scene_name)
         if subset not in self.scene_H:
-            self.scene_H[subset] = load_scene_data(data_dir, subset)["H"]
+            self.scene_H[subset] = self._load_scene_homography(subset)
         self.H = self.scene_H[subset]
         self.H_inv = np.linalg.inv(self.H)
         self.orig_res = self.SCENE_RESOLUTIONS.get(subset, (720, 576))
@@ -689,6 +694,37 @@ class ETHDataset(object):
 
     world_to_pixel_backup = world_to_pixel  # kept for compatibility
 
+    def _load_scene_homography(self, scene: str) -> np.ndarray:
+        """Load ``H.txt`` for a scene, honouring an optional override directory.
+
+        ``homography_dir`` accepts the common ``<scene>_H.txt`` / ``H.txt``
+        naming used by ``data/eth_ucy/homography``.  When no override is found,
+        the strict TU-Clausthal scene ``H.txt`` remains authoritative.
+        """
+        sc = canonical_scene(scene)
+        homography_dir = getattr(self, "homography_dir", None)
+        if homography_dir:
+            for name in (f"{sc}_H.txt", f"{sc}.txt", f"H_{sc}.txt", "H.txt"):
+                candidate = os.path.join(homography_dir, name)
+                if os.path.isfile(candidate):
+                    return np.loadtxt(candidate)
+        if load_scene_data is None:
+            raise ImportError(
+                "Raw TU-Clausthal parser is unavailable; cannot load H.txt."
+            )
+        return load_scene_data(self.data_dir, scene)["H"]
+
+    def _resolve_video_path(self, scene: str) -> str:
+        """Resolve ``video.avi`` for a scene, honouring ``video_dir`` overrides."""
+        sc = canonical_scene(scene)
+        video_dir = getattr(self, "video_dir", None)
+        if video_dir:
+            for name in (f"{sc}.avi", f"{sc.upper()}.avi", f"{scene}.avi"):
+                candidate = os.path.join(video_dir, name)
+                if os.path.isfile(candidate):
+                    return candidate
+        return str(scene_video_path(self.data_dir, scene))
+
     def _extract_agent_crops(
         self,
         past_traj_original_scale,
@@ -735,7 +771,7 @@ class ETHDataset(object):
                 f"Temporal anchor mismatch for scene={scene}: {frame_ids[-1]} != {anchor}"
             )
 
-        video_path = scene_video_path(self.data_dir, scene)
+        video_path = self._resolve_video_path(scene)
         reader = get_video_reader(video_path)
         native_w, native_h = reader.size if reader.size is not None else (None, None)
         if native_w is None or native_h is None:

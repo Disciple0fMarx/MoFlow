@@ -57,6 +57,7 @@ MODEL:
         USE_VIDEO: False          # Enable global video encoder
         USE_AGENT_VIDEO: False    # Enable agent-centric video encoder
         USE_TRI_MODAL_FUSION: False # Enable tri-modal cascaded fusion
+        USE_CAUSAL_TEMPORAL_FUSION: False # Per-agent CausalTemporalCrossAttention (new runs)
         VIDEO_DIM_RAW: 512        # Raw video feature dimension (ResNet-18)
         VIDEO_DIM: 32             # Projected video dimension
         # Cached ResNet-18 per-scene features (<scene>.npy + .manifest.parquet).

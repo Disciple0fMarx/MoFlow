@@ -25,6 +25,7 @@ Implementation notes
 * Output ``z_ctx: [B, A, P, D]`` preserves the trajectory shape so it drops
   straight into the downstream motion/flow decoder.
 """
+
 from __future__ import annotations
 
 import torch
@@ -52,12 +53,18 @@ class CausalTemporalCrossAttention(nn.Module):
 
     forward(z_traj, z_agent_video) -> z_ctx
     ---------------------------------------
-    z_traj        : ``[B, A, P, D]``
+    z_traj        : ``[B, A, P, D]`` or ``[B, A, D]``
     z_agent_video : ``[B, A, T, D]``
-    returns z_ctx : ``[B, A, P, D]``
+    returns z_ctx : ``[B, A, P, D]`` or ``[B, A, D]`` (same rank as ``z_traj``)
+
+    The 3-D form treats the collapsed agent token as a single query against
+    all ``T`` video tokens.  It is the drop-in used by ``ETHEncoder`` when
+    ``USE_CAUSAL_TEMPORAL_FUSION`` is enabled.
     """
 
-    def __init__(self, d_model: int = 128, nhead: int = 8, dropout: float = 0.0) -> None:
+    def __init__(
+        self, d_model: int = 128, nhead: int = 8, dropout: float = 0.0
+    ) -> None:
         super().__init__()
         self.attn = nn.MultiheadAttention(
             embed_dim=d_model, num_heads=nhead, dropout=dropout, batch_first=True
@@ -67,15 +74,36 @@ class CausalTemporalCrossAttention(nn.Module):
     def forward(
         self, z_traj: torch.Tensor, z_agent_video: torch.Tensor
     ) -> torch.Tensor:
-        B, A, P, D = z_traj.shape
+        squeeze_query = z_traj.dim() == 3
+        if squeeze_query:
+            if z_traj.dim() != 3 or z_agent_video.dim() != 4:
+                raise ValueError(
+                    "CausalTemporalCrossAttention expects z_traj [B, A, D] or "
+                    "[B, A, P, D] and z_agent_video [B, A, T, D]; got "
+                    f"{tuple(z_traj.shape)} vs {tuple(z_agent_video.shape)}"
+                )
+            B, A, D = z_traj.shape
+            P = 1
+            z_traj = z_traj.unsqueeze(2)  # [B, A, 1, D]
+        else:
+            if z_traj.dim() != 4 or z_agent_video.dim() != 4:
+                raise ValueError(
+                    "CausalTemporalCrossAttention expects z_traj [B, A, D] or "
+                    "[B, A, P, D] and z_agent_video [B, A, T, D]; got "
+                    f"{tuple(z_traj.shape)} vs {tuple(z_agent_video.shape)}"
+                )
+            B, A, P, D = z_traj.shape
+
         T = z_agent_video.shape[2]
-        if z_agent_video.shape[:2] != (B, A):
+        if z_agent_video.shape[:2] != (B, A) or z_agent_video.shape[-1] != D:
             raise ValueError(
-                "z_traj and z_agent_video must share (B, A); got "
+                "z_traj and z_agent_video must share (B, A, D); got "
                 f"{tuple(z_traj.shape)} vs {tuple(z_agent_video.shape)}"
             )
 
         # Flatten the agent axis into batch: [B*A, P, D] and [B*A, T, D].
+        # This gives per-agent attention with zero cross-agent mixing, so no
+        # identity mask is needed.
         q = z_traj.reshape(B * A, P, D)
         kv = z_agent_video.reshape(B * A, T, D)
 
@@ -84,7 +112,8 @@ class CausalTemporalCrossAttention(nn.Module):
 
         # Residual + post-norm (helps stabilise the CFM loss scale).
         fused = fused.reshape(B, A, P, D)
-        return self.norm(z_traj + fused)
+        out = self.norm(z_traj + fused)
+        return out.squeeze(2) if squeeze_query else out
 
 
 # Convenience alias matching the "Q=traj / K,V=agent-video" naming in CLAUDE.
