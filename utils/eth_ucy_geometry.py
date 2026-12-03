@@ -12,16 +12,20 @@ Coordinate conventions (empirically validated against the TU-Clausthal
 * ``univ`` / ``zara1`` / ``zara2``: VSP/annotation coordinates are centered
   pixels, so ``pixel = (a + W/2, H/2 - b)`` (no swap, vertical flip).
 
-One scene needs a *video-projection* exception: the upstream OpenTraj/TU-Clausthal
+One scene needs a *cross-frame* exception: the upstream OpenTraj/TU-Clausthal
 ``UCY/zara01/H.txt`` matrix (228-byte, negative x scale, byte-identical to
 ``UCY/zara02/H.txt``) does not align with the released ``zara1.avi``.  Projecting
 annotation centres through ``inv(H)`` leaves a **~40 px median** residual to the
 nearest moving pixel, while the calibration shipped for ``zara2``/``univ`` (the
 same fixed camera on the Zara street) gives **~1.6 px median / ~3 px mean**.
-:data:`SCENE_VIDEO_H_OVERRIDES` applies that verified calibration inside
-:func:`world_to_pixel` only; the pixel->world direction used to parse
-``annotation.vsp`` keeps using the raw ``H.txt`` (verify it on a machine that has
-the VSP file with ``python tools/verify_vsp_zara1.py --data-root <root>``).
+The same mismatch appears in world coordinates: parsing ``annotation.vsp`` with
+the raw matrix leaves a **2.4475 m median / 10.6501 m p95** error against
+``crowds_zara01.txt``, versus **0.0001 m** with the verified calibration
+(n=4,986).  :data:`SCENE_VIDEO_H_OVERRIDES` is therefore applied consistently
+to *both* directions: :func:`world_to_pixel` (world -> video crops) and
+``data/tu_clausthal_eth_ucy_parser._parse_vsp_to_world`` (annotation.vsp ->
+world).  Re-verify on a machine with the VSP file using
+``python tools/verify_vsp_zara1.py --data-root <root>``.
 
 Temporal convention: the benchmark ``.txt`` files and their pre-extracted frame assets
 sample every scene at a fixed 10-video-frame grid (25 fps -> 2.5 Hz).  The
@@ -60,27 +64,26 @@ SCENE_RESOLUTIONS: dict[str, tuple[int, int]] = {
     "zara2": (720, 576),
 }
 
-#: Per-scene homographies for **world metres -> native video pixels**.
+#: Per-scene homographies for **both** pixel -> world and world -> video pixels.
 #:
-#: These override the ``H`` handed to :func:`world_to_pixel` and are the only
-#: matrices used for agent crops.  They exist because the annotation pixel frame
-#: and the released ``video.avi`` frame are not identical for every scene.
+#: These override the ``H`` handed to :func:`world_to_pixel` and to the
+#: ``annotation.vsp`` parser, and are the only matrices used for agent crops.
+#: They exist because the annotation pixel frame and the released ``video.avi``
+#: frame are not identical for every scene.
 #:
 #: ``zara1``
 #:     ``data/eth_ucy/homography/zara1_H.txt`` (upstream OpenTraj
 #:     ``UCY/zara01/H.txt``) leaves a median 40.8 px error between the projected
-#:     annotation centre and the nearest moving pedestrian, i.e. every 96 px
-#:     crop was centred on background.  The ``zara2``/``univ`` calibration is
-#:     the same fixed camera on the Zara street and gives ~1.6 px median /
-#:     ~3 px mean over three deterministic frames per scene (see
-#:     ``tests/test_eth_ucy_crop_alignment.py``).  The matrix below is the
+#:     annotation centre and the nearest moving pedestrian (so crops landed on
+#:     background) and a 2.4475 m median / 10.6501 m p95 world error when
+#:     parsing ``annotation.vsp``.  The ``zara2``/``univ`` calibration is the
+#:     same fixed camera on the Zara street and gives ~1.6 px median /
+#:     ~3 px mean for crops and 0.0001 m median / p95 for VSP parsing (n=4,986;
+#:     see ``tests/test_eth_ucy_crop_alignment.py``).  The matrix below is the
 #:     exact content of ``data/eth_ucy/homography/zara2_H.txt``.
 #:
-#: Do **not** apply these to the pixel -> world direction: the TU-Clausthal
-#: ``annotation.vsp`` parser keeps using the raw scene ``H.txt`` so the
-#: benchmark world coordinates are unchanged.  Use
-#: ``python tools/verify_vsp_zara1.py --data-root <tu_clausthal_root>`` on a
-#: machine that has ``annotation.vsp`` to check that assumption.
+#: Use ``python tools/verify_vsp_zara1.py --data-root <tu_clausthal_root>`` on a
+#: machine that has ``annotation.vsp`` to re-check the calibration.
 SCENE_VIDEO_H_OVERRIDES: dict[str, np.ndarray] = {
     "zara1": np.array(
         [
@@ -142,7 +145,12 @@ def _as_xy(pts: np.ndarray) -> tuple[np.ndarray, tuple[int, ...]]:
 
 
 def video_homography(scene: str, H: np.ndarray | None = None) -> np.ndarray:
-    """Return the homography to use for **world -> video-pixel** projection.
+    """Return the verified homography for a scene's annotation/video frame.
+
+    The matrix follows the ``H.txt`` convention (image pixels -> world metres,
+    so ``inv(H)`` maps world -> pixels).  Scenes with an entry in
+    :data:`SCENE_VIDEO_H_OVERRIDES` use the verified calibration for **both**
+    directions: :func:`world_to_pixel` and the ``annotation.vsp`` parser.
 
     Parameters
     ----------
@@ -157,7 +165,7 @@ def video_homography(scene: str, H: np.ndarray | None = None) -> np.ndarray:
     -------
     np.ndarray
         The 3x3 matrix whose inverse maps world metres to the released
-        ``video.avi`` pixel frame.
+        ``video.avi`` pixel frame (and which maps annotation pixels to world).
     """
     sc = canonical_scene(scene)
     override = SCENE_VIDEO_H_OVERRIDES.get(sc)
@@ -188,8 +196,7 @@ def world_to_pixel(
     H:
         3x3 homography from ``H.txt`` (image pixels -> world meters).  For
         scenes listed in :data:`SCENE_VIDEO_H_OVERRIDES` the verified
-        video-projection calibration is used instead (see
-        :func:`video_homography`).
+        scene calibration is used instead (see :func:`video_homography`).
     scene:
         Canonical scene name (aliases accepted).
     orig_size:

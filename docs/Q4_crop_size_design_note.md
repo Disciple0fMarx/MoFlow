@@ -88,22 +88,27 @@ clip real pedestrians at the frame edges.
 
 ### zara1 calibration (why the audit was needed)
 
-The upstream OpenTraj/TU-Clausthal `UCY/zara01/H.txt` does not align with the
-released `zara1.avi`. Projecting annotation centres through it leaves them
-~41 px from the nearest moving pedestrian, i.e. a 64 or 96 px crop was centred
-on background. The `zara2`/`univ` calibration is the same fixed camera and is
-used for the world → video direction only:
+The upstream OpenTraj/TU-Clausthal `UCY/zara01/H.txt` does not match the
+released `zara1.avi` or the benchmark trajectories. Projecting annotation
+centres through it leaves them ~41 px from the nearest moving pedestrian, i.e. a
+64 or 96 px crop was centred on background; parsing `annotation.vsp` with it
+leaves a 2.4475 m median / 10.6501 m p95 world error against
+`crowds_zara01.txt`. The `zara2`/`univ` calibration is the same fixed camera and
+is applied consistently to **both** directions:
 
-| zara1 world→pixel matrix | median residual | mean residual | share < 5 px |
-|--------------------------|-----------------|---------------|--------------|
-| shipped `zara1_H.txt` (upstream) | 40.82 px | 40.79 px | 25.0 % |
-| `zara2_H.txt` / `SCENE_VIDEO_H_OVERRIDES` | 1.62 px | 3.21 px | 75.0 % |
+| zara1 calibration | world → video px (median / mean) | annotation.vsp → world (median / p95, n=4,986) |
+|-------------------|----------------------------------|-----------------------------------------------|
+| shipped `zara1_H.txt` (upstream) | 40.82 px / 40.79 px | 2.4475 m / 10.6501 m |
+| `zara2_H.txt` / `SCENE_VIDEO_H_OVERRIDES` | 1.62 px / 3.21 px | 0.0001 m / 0.0001 m |
 
-The raw `H.txt` is preserved unchanged because it defines the benchmark world
-coordinate frame for `annotation.vsp` parsing; only
-`utils/eth_ucy_geometry.world_to_pixel` substitutes the video calibration.
-Regression: `tests/test_eth_ucy_crop_alignment.py` (motion-mask median < 5 px on
-all five scenes, plus a guard that the zara1 raw matrix stays wrong for video).
+The upstream `H.txt` is preserved unchanged as the record of the upstream
+calibration, but it is not used in production:
+`utils/eth_ucy_geometry.video_homography` substitutes the verified matrix in
+both `world_to_pixel` (agent crops) and
+`data/tu_clausthal_eth_ucy_parser._parse_vsp_to_world` (benchmark trajectory
+parsing). Regression: `tests/test_eth_ucy_crop_alignment.py` (motion-mask median
+< 5 px on all five scenes, plus guards that zara1 uses the override in both
+directions and that the raw matrix stays wrong for video).
 Verification on a machine with `annotation.vsp`:
 `python tools/verify_vsp_zara1.py --data-root <tu_clausthal_root>`.
 

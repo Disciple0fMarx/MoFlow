@@ -32,9 +32,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from utils.eth_ucy_geometry import (SCENE_RESOLUTIONS,  # noqa: E402
-                                    SCENE_VIDEO_H_OVERRIDES, scene_resolution,
-                                    video_index_for_frame, world_to_pixel)
+from utils.eth_ucy_geometry import SCENE_RESOLUTIONS  # noqa: E402
+from utils.eth_ucy_geometry import (
+    SCENE_VIDEO_H_OVERRIDES,
+    scene_resolution,
+    video_homography,
+    video_index_for_frame,
+    world_to_pixel,
+)
 from utils.video_reader import get_video_reader  # noqa: E402
 
 REPO = _REPO_ROOT
@@ -217,3 +222,39 @@ def test_zara1_override_is_used_and_raw_matrix_is_wrong(scene: str) -> None:
         "the override may no longer be needed, re-run the audit before "
         "removing it"
     )
+
+
+def test_parse_vsp_to_world_uses_zara1_video_homography(tmp_path: Path) -> None:
+    """``annotation.vsp`` parsing must route zara1 through ``video_homography``.
+
+    The lab check showed the upstream raw matrix gives a 2.4475 m median world
+    error against ``crowds_zara01.txt`` while the video calibration matches to
+    0.0001 m.  This test pins the code path without needing ``annotation.vsp``
+    from the dataset: a synthetic two-point spline is parsed with the raw
+    matrix and with the override, and production (``scene="zara1"``) must match
+    the override.
+    """
+    from data.tu_clausthal_eth_ucy_parser import _parse_vsp_to_world
+
+    h_path = H_DIR / "zara1_H.txt"
+    if not h_path.is_file():
+        pytest.skip(f"missing homography: {h_path}")
+    raw_H = np.loadtxt(h_path)
+
+    vsp_path = tmp_path / "annotation.vsp"
+    vsp_path.write_text(
+        "- Num of control points: 2\n" "100.0 200.0 1 0\n" "140.0 220.0 21 0\n",
+        encoding="utf-8",
+    )
+
+    via_scene = _parse_vsp_to_world(vsp_path, raw_H, scene="zara1")
+    via_override = _parse_vsp_to_world(vsp_path, video_homography("zara1", raw_H))
+    via_raw = _parse_vsp_to_world(vsp_path, raw_H)
+
+    assert via_scene.size > 0
+    assert np.allclose(
+        via_scene, via_override
+    ), "_parse_vsp_to_world(scene='zara1') did not use video_homography"
+    assert not np.allclose(
+        via_scene, via_raw
+    ), "raw zara1_H.txt should not reproduce the override world coordinates"

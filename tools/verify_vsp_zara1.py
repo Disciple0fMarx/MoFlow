@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Verify the ``zara1`` annotation / video homography split.
+"""Verify the ``zara1`` annotation / video homography calibration.
 
-The repo uses two different calibrations for ``zara1``:
+The repo carries two matrices for ``zara1``:
 
-* **annotation pixel -> world metres** -- the upstream OpenTraj/TU-Clausthal
+* **upstream annotation calibration** -- OpenTraj/TU-Clausthal
   ``UCY/zara01/H.txt`` (preserved unchanged as
-  ``data/eth_ucy/homography/zara1_H.txt``).  This defines the world frame the
-  benchmark trajectories live in and is what
-  ``data/tu_clausthal_eth_ucy_parser.py::_parse_vsp_to_world`` consumes.
-* **world metres -> released video pixels** -- the ``zara2``/``univ``
-  calibration in ``SCENE_VIDEO_H_OVERRIDES`` (``zara1_H.txt``).  This is what
-  ``utils.eth_ucy_geometry.world_to_pixel`` uses for agent crops.
+  ``data/eth_ucy/homography/zara1_H.txt``).
+* **verified video calibration** -- the ``zara2``/``univ`` matrix in
+  ``SCENE_VIDEO_H_OVERRIDES``, exposed by
+  :func:`utils.eth_ucy_geometry.video_homography` and applied by both
+  ``world_to_pixel`` (world -> video crops) and
+  ``data/tu_clausthal_eth_ucy_parser.py::_parse_vsp_to_world`` (annotation.vsp
+  -> world).
 
-This tool proves the split on a machine that has the raw TU-Clausthal layout
-(``UCY/zara01/annotation.vsp``), which is normally the remote lab PC:
+This tool proves which calibration matches the benchmark on a machine that has
+the raw TU-Clausthal layout (``UCY/zara01/annotation.vsp``), normally the remote
+lab PC:
 
     python tools/verify_vsp_zara1.py --data-root /path/to/tu_clausthal
 
@@ -24,14 +26,14 @@ It reports, per calibration:
 2. the projection residual of the benchmark world coordinates on the released
    ``zara1.avi`` (median px to the nearest moving pixel).
 
-Expected result: the *annotation* matrix matches the benchmark world
-coordinates (error ~0 m) and the *video* override lands on the pedestrians
-(median residual < 5 px).  If instead the video override matches the benchmark
-world coordinates better, the ``annotation.vsp`` parser needs the same override
-and the tool says so explicitly.
+Expected result after the lab fix: the **video** calibration reproduces the
+benchmark world coordinates (~0 m, observed 0.0001 m median / p95, n=4,986)
+and lands on the pedestrians (< 5 px), while the upstream raw matrix does not
+(observed 2.4475 m median / 10.6501 m p95).  If instead the raw matrix matches
+the benchmark better, the production override is wrong and this tool says so.
 
-Exit codes: 0 = split confirmed, 1 = calibration problem found, 2 = assets
-missing / inconclusive.
+Exit codes: 0 = verified calibration confirmed, 1 = calibration problem found,
+2 = assets missing / inconclusive.
 """
 
 from __future__ import annotations
@@ -46,11 +48,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from data.tu_clausthal_eth_ucy_parser import (TU_CLAUSTHAL_MAP,  # noqa: E402
-                                              _parse_vsp_to_world)
-from utils.eth_ucy_geometry import (SCENE_VIDEO_H_OVERRIDES,  # noqa: E402
-                                    canonical_scene, video_homography,
-                                    video_index_for_frame, world_to_pixel)
+from data.tu_clausthal_eth_ucy_parser import TU_CLAUSTHAL_MAP  # noqa: E402
+from data.tu_clausthal_eth_ucy_parser import _parse_vsp_to_world
+from utils.eth_ucy_geometry import SCENE_VIDEO_H_OVERRIDES  # noqa: E402
+from utils.eth_ucy_geometry import (
+    canonical_scene,
+    video_homography,
+    video_index_for_frame,
+    world_to_pixel,
+)
 
 ANNOTATION_H = REPO_ROOT / "data/eth_ucy/homography/zara1_H.txt"
 BENCHMARK_CANDIDATES = (
@@ -249,26 +255,24 @@ def main(argv: list[str] | None = None) -> int:
         verdict = "neither"
 
     print()
-    if verdict == "split":
-        print("[OK] split confirmed:")
-        print(
-            "     annotation.vsp + raw H.txt reproduces the benchmark world coordinates,"
-        )
-        print(
-            "     and world_to_pixel(...) with the video override lands on the pedestrians."
-        )
-        return 0
     if verdict == "override":
+        print("[OK] verified calibration confirmed:")
+        print("     annotation.vsp + video_homography() reproduces the benchmark world")
+        print("     coordinates, and world_to_pixel() lands on the pedestrians.")
+        return 0
+    if verdict == "split":
         print(
-            "[!] the video override also matches the benchmark world coordinates better."
+            "[!] the upstream raw matrix matches the benchmark world coordinates better."
         )
-        print("    The annotation.vsp parser likely needs video_homography() too.")
+        print(
+            "    Production _parse_vsp_to_world now applies video_homography(); do not"
+        )
+        print("    switch to the raw matrix without re-running the crop audit.")
         return 1
     if verdict == "ambiguous":
         print("[i] both matrices reproduce the benchmark world coordinates.")
-        print(
-            "    Keep the current split (annotation path unchanged, crops use the override)."
-        )
+        print("    Keep the current arrangement (annotation/crops use the verified")
+        print("    calibration).")
         return 0
     print("[!] neither matrix reproduces the benchmark world coordinates.")
     print("    Check that the VSP and benchmark come from the same sequence/split.")

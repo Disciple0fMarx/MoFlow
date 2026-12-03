@@ -42,10 +42,14 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from data.agent_crop_sdd import CropExtractor, parse_annotations  # noqa: E402
-from utils.eth_ucy_geometry import (ANNOTATION_STEP,  # noqa: E402
-                                    CANONICAL_SCENES, canonical_scene,
-                                    observed_frame_ids, scene_resolution,
-                                    world_to_pixel)
+from utils.eth_ucy_geometry import ANNOTATION_STEP  # noqa: E402
+from utils.eth_ucy_geometry import (
+    CANONICAL_SCENES,
+    canonical_scene,
+    observed_frame_ids,
+    scene_resolution,
+    world_to_pixel,
+)
 from utils.video_reader import get_video_reader  # noqa: E402
 from video_encoder.scenes import scene_to_raw_txt  # noqa: E402
 
@@ -722,15 +726,18 @@ def crop_with_pad(
 
 
 def load_sdd_windows(scene: str, sdd_root: Path) -> list[SddSample]:
-    from data.dataloader_sdd_global import (SDD_FUTURE_FRAMES, SDD_PAST_FRAMES,
-                                            build_window_index)
+    from data.dataloader_sdd_global import (
+        SDD_FUTURE_FRAMES,
+        SDD_PAST_FRAMES,
+        build_window_index,
+    )
     from video_encoder.sdd_adapter import expand_sdd_root, find_video_path
 
     root = expand_sdd_root(sdd_root)
-    idx = build_window_index(root, held_out_scene=scene, split="test")
-    if len(idx) == 0:
-        # fallback to train split if no test
-        idx = build_window_index(root, held_out_scene=scene, split="train")
+    # ``build_window_index`` is split-agnostic: it indexes every contiguous
+    # window for the requested scene(s).  The previous call used a removed
+    # ``held_out_scene=``/``split=`` API and always raised TypeError.
+    idx = build_window_index(root, [scene])
     _log(f"{scene}: SDD window index has {len(idx)} rows")
 
     # group anchors by (scene, video_id) for crowd counts; sample candidates
@@ -743,7 +750,7 @@ def load_sdd_windows(scene: str, sdd_root: Path) -> list[SddSample]:
     ann_cache = {}
     by_sv: dict[tuple[str, str], list[tuple[int, np.ndarray]]] = {}
     for i in candidates:
-        sv = (idx.scene(i), idx.video_id(i))
+        sv = (idx.scene_id(i), idx.video_id(i))
         if sv not in ann_cache:
             try:
                 ann_cache[sv] = parse_annotations(root, sv[0], sv[1])
@@ -767,7 +774,7 @@ def load_sdd_windows(scene: str, sdd_root: Path) -> list[SddSample]:
     samples = []
     enriched = []
     for i in candidates:
-        sv = (idx.scene(i), idx.video_id(i))
+        sv = (idx.scene_id(i), idx.video_id(i))
         arrs = by_sv.get(sv, [])
         if not arrs:
             continue
@@ -802,7 +809,7 @@ def load_sdd_windows(scene: str, sdd_root: Path) -> list[SddSample]:
             break
 
     for rank, i in enumerate(pick_idx[:3]):
-        sv_scene, sv_vid = idx.scene(i), idx.video_id(i)
+        sv_scene, sv_vid = idx.scene_id(i), idx.video_id(i)
         ann = ann_cache.get((sv_scene, sv_vid))
         if ann is None:
             continue

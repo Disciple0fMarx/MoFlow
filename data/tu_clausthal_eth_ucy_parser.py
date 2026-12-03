@@ -20,6 +20,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from utils.eth_ucy_geometry import video_homography
+
 # Mapping from our subset names to TU-Clausthal layout paths
 TU_CLAUSTHAL_MAP = {
     "eth": ("ETH", "seq_eth"),
@@ -209,12 +211,16 @@ def load_trajectories(data_root: Optional[str], subset: str) -> Dict:
     ``obsmat.txt`` was produced with the legacy ``H-old``/``H-cam`` homography
     and is not aligned with the video/``H.txt`` frame.
 
-    Note on ``zara1``: ``H.txt`` here is the **annotation pixel -> world**
-    matrix and defines the benchmark world frame; it is intentionally *not*
-    replaced by the video-projection override in
-    :data:`utils.eth_ucy_geometry.SCENE_VIDEO_H_OVERRIDES`.  That override is
-    only for world -> video-pixel crops.  Verify this split on a machine with
-    ``annotation.vsp`` via ``python tools/verify_vsp_zara1.py --data-root <root>``.
+    Note on ``zara1``: the upstream OpenTraj/TU-Clausthal ``UCY/zara01/H.txt``
+    does not match the released ``zara1.avi`` pixel frame.  On the lab
+    workstation, parsing ``annotation.vsp`` with that raw matrix left a
+    **2.4475 m median / 10.6501 m p95** world error against
+    ``crowds_zara01.txt``, while :func:`utils.eth_ucy_geometry.video_homography`
+    reproduced the benchmark to **0.0001 m median / 0.0001 m p95** (n=4,986).
+    ``_parse_vsp_to_world`` therefore applies ``video_homography(scene, H)``
+    before projecting, matching the world -> video direction used for crops.
+    Verify on a machine with ``annotation.vsp`` via
+    ``python tools/verify_vsp_zara1.py --data-root <root>``.
     """
     scene = load_scene_data(data_root, subset)
     scene_dir = scene["scene_dir"]
@@ -257,10 +263,9 @@ def load_trajectories(data_root: Optional[str], subset: str) -> Dict:
                 f"UCY scene '{subset}' requires annotation.vsp, but none was found "
                 f"under {scene['scene_path']}"
             )
-        # Annotation pixel -> world uses the raw scene H.txt (benchmark world
-        # frame).  Do not substitute the video-projection override here; see
-        # the note in this function's docstring.
-        traj = _parse_vsp_to_world(vsp_path, H)
+        # zara1 has a per-scene video/annotation calibration override; apply it
+        # consistently to the pixel -> world direction too (see docstring).
+        traj = _parse_vsp_to_world(vsp_path, H, scene=subset)
         source = "annotation.vsp+H.txt"
 
     if traj.size == 0:
@@ -301,12 +306,22 @@ def _project_pixels(H: np.ndarray, pixels: np.ndarray) -> np.ndarray:
     return out[:, :2] / out[:, 2:3]
 
 
-def _parse_vsp_to_world(vsp_path: Path, H: np.ndarray) -> np.ndarray:
+def _parse_vsp_to_world(
+    vsp_path: Path, H: np.ndarray, scene: Optional[str] = None
+) -> np.ndarray:
     """Convert VSP splines to world-frame 10-frame trajectories.
 
     Mirrors the TU-Clausthal OpenTraj ``loader_crowds`` semantics: linear
     interpolation of each spline's control points, sampled every 10 frames.
+
+    When ``scene`` is supplied the matrix is routed through
+    :func:`utils.eth_ucy_geometry.video_homography`, so scenes with a verified
+    video/annotation calibration override (``zara1``) are parsed in the same
+    world frame as the released video.  Pass ``scene=None`` to apply ``H``
+    verbatim (used by :mod:`tools.verify_vsp_zara1` to compare calibrations).
     """
+    if scene is not None:
+        H = video_homography(scene, H)
     peds = _parse_vsp_control_points(vsp_path)
     rows = []
     for ped_idx, ped in enumerate(peds, start=1):
