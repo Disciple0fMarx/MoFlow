@@ -35,6 +35,8 @@ Every trajectory window is guaranteed a real, non-black crop:
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Sequence
 
@@ -46,6 +48,7 @@ from video_encoder.sdd_adapter import (
     reference_image_path,
 )
 from data.agent_crop_sdd import (
+    AgentTrack,
     CropExtractor,
     DEFAULT_CROP_SIZE,
     DEFAULT_OBS_FRAMES,
@@ -53,6 +56,21 @@ from data.agent_crop_sdd import (
     build_tracks,
     parse_annotations,
 )
+
+SDD_CROP_CACHE_FORMAT = "sdd_agent_crop_cache_v1"
+SDD_CACHE_MANIFEST = "manifest.json"
+SDD_CACHE_KEYS = "keys.npy"
+SDD_CACHE_CROPS = "crops.dat"
+SDD_CACHE_VALID = "valid.npy"
+# Key excludes scene_idx because scene_idx depends on the scene list ordering
+# (train split passes multiple scenes). video_idx/track_id/anchor_frame are
+# stable for a given scene's window index.
+SDD_KEY_FIELDS = ("video_idx", "track_id", "anchor_frame")
+
+
+class SDDCropCacheError(RuntimeError):
+    pass
+
 
 
 def _ordinal_for_frames(
@@ -76,24 +94,116 @@ def _ordinal_for_frames(
     return pos
 
 
+def _window_key(rows, idx: int) -> tuple[int, int, int]:
+    # scene is implicit (per-scene cache dir); scene_idx varies by split.
+    return (
+        int(rows["video_idx"][idx]),
+        int(rows["track_id"][idx]),
+        int(rows["anchor_frame"][idx]),
+    )
+
+
+def _make_key_array(rows) -> np.ndarray:
+    keys = np.empty(len(rows), dtype=[(name, "<i8") for name in SDD_KEY_FIELDS])
+    for i in range(len(rows)):
+        key = _window_key(rows, i)
+        for name, value in zip(SDD_KEY_FIELDS, key):
+            keys[name][i] = int(value)
+    return keys
+
+
+def _load_key_index(keys_path: str | Path) -> dict[tuple[int, int, int, int], int]:
+    arr = np.load(keys_path, allow_pickle=False)
+    if arr.dtype.names != tuple(SDD_KEY_FIELDS):
+        raise SDDCropCacheError(
+            f"{keys_path}: expected fields {SDD_KEY_FIELDS}, got {arr.dtype.names}."
+        )
+    index: dict[tuple[int, int, int, int], int] = {}
+    for i, row in enumerate(arr):
+        key = tuple(int(row[name]) for name in SDD_KEY_FIELDS)
+        if key in index:
+            raise SDDCropCacheError(f"{keys_path}: duplicate cache key {key}.")
+        index[key] = i
+    return index
+
+
+def _scene_cache_dir(cache_root: str | Path, scene: str) -> Path:
+    return Path(cache_root) / str(scene)
+
+
+def _scene_digest(scene: str, rows) -> str:
+    payload = {
+        "scene": str(scene),
+        "n": int(len(rows)),
+        "rows": [
+            [int(rows["video_idx"][i]), int(rows["track_id"][i]), int(rows["anchor_frame"][i])]
+            for i in range(len(rows))
+        ],
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def load_sdd_scene_crop_cache(
+    cache_root: str | Path,
+    *,
+    scene: str,
+    crop_size: int,
+    obs_frames: int,
+    rows,
+) -> tuple[np.memmap, np.memmap, dict[tuple[int, int, int], int], dict]:
+    directory = _scene_cache_dir(cache_root, scene)
+    manifest_path = directory / SDD_CACHE_MANIFEST
+    if not manifest_path.is_file():
+        raise SDDCropCacheError(f"Missing SDD crop cache manifest: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("format") != SDD_CROP_CACHE_FORMAT:
+        raise SDDCropCacheError(
+            f"{manifest_path}: unsupported format {manifest.get('format')!r} "
+            f"(expected {SDD_CROP_CACHE_FORMAT!r})."
+        )
+    expected = {
+        "scene": str(scene),
+        "crop_size": int(crop_size),
+        "obs_frames": int(obs_frames),
+        "dtype": "uint8",
+    }
+    for k, v in expected.items():
+        if manifest.get(k) != v:
+            raise SDDCropCacheError(
+                f"{manifest_path}: {k}={manifest.get(k)!r} does not match {v!r}."
+            )
+    n = int(manifest.get("num_samples", -1))
+    if n != len(rows):
+        raise SDDCropCacheError(
+            f"{manifest_path}: num_samples={n} does not match current window index ({len(rows)})."
+        )
+    digest = _scene_digest(scene, rows)
+    if manifest.get("window_index_sha256") != digest:
+        raise SDDCropCacheError(
+            f"{manifest_path}: window index digest mismatch for scene '{scene}'. "
+            "Rebuild the SDD crop cache for the current dataset/index."
+        )
+    crops_path = directory / SDD_CACHE_CROPS
+    valid_path = directory / SDD_CACHE_VALID
+    keys_path = directory / SDD_CACHE_KEYS
+    for pth in (crops_path, valid_path, keys_path):
+        if not pth.is_file():
+            raise SDDCropCacheError(f"Missing SDD crop cache file: {pth}")
+    crops = np.memmap(crops_path, dtype=np.uint8, mode="r",
+                      shape=(n, int(obs_frames), 3, int(crop_size), int(crop_size)))
+    valid = np.memmap(valid_path, dtype=np.uint8, mode="r", shape=(n,))
+    index = _load_key_index(keys_path)
+    return crops, valid, index, manifest
+
+
 class SDDAgentWindowDataset:
-    """Pre-materialized agent crops for every window in an ``SDDWindowIndex``.
+    """Agent crops for every window in an ``SDDWindowIndex``.
 
-    Crops are built eagerly (per ``(scene, video_id)`` group, one sequential
-    video pass each) and stored as a single ``[N, T_obs, C, S, S]`` uint8 array
-    plus a validity mask.  ``__getitem__`` returns ``(crops, valid)``.
-
-    Parameters
-    ----------
-    sdd_root : root of the SDD dataset (Lab or Kaggle layout, auto-detected).
-    windows : an ``SDDWindowIndex`` from ``data.dataloader_sdd_global``.
-    crop_size : side length of the square crop in pixels.
-    obs_frames : number of observed frames per window (must equal ``T_obs``).
-    padding : extra margin added around the bbox before centering.
-    drop_lost : strict opt-in mode.  When True, windows containing a ``lost``
-        frame get ``valid=False`` (their crops are *not* emitted).  The default
-        (False) matches the trajectory branch, which consumes every annotated
-        frame — crops stay centered on those same boxes.
+    Default mode eagerly decodes videos once per (scene, video) group (legacy).
+    When ``cache_dir`` is provided, crops are memory-mapped from a persistent
+    per-scene cache built by ``video_encoder.scripts.build_sdd_crop_cache``.
+    ``__getitem__`` returns ``(crops [T_obs,C,S,S] uint8, valid bool)``.
     """
 
     def __init__(
@@ -104,6 +214,7 @@ class SDDAgentWindowDataset:
         obs_frames: int = DEFAULT_OBS_FRAMES,
         padding: int = DEFAULT_PADDING,
         drop_lost: bool = True,
+        cache_dir: str | Path | None = None,
     ) -> None:
         self.root = expand_sdd_root(sdd_root)
         self.windows = windows
@@ -111,14 +222,78 @@ class SDDAgentWindowDataset:
         self.obs_frames = int(obs_frames)
         self.padding = int(padding)
         self.drop_lost = bool(drop_lost)
+        self.cache_dir = str(Path(cache_dir).expanduser()) if cache_dir else None
         self.extractor = CropExtractor(
             crop_size=self.crop_size, padding=self.padding, pad_value=0
         )
+        self._scene_caches: dict[str, tuple[np.memmap, np.memmap, dict]] | None = None
 
-        self.crops, self.valid = self._build_all()
+        if self.cache_dir:
+            self._init_cache()
+            self.crops = None
+            self.valid = self._valid_view()
+        else:
+            self.crops, self.valid = self._build_all()
 
     # ------------------------------------------------------------------ #
-    # Build
+    # Persistent memmap cache
+    # ------------------------------------------------------------------ #
+    def _init_cache(self) -> None:
+        caches: dict[str, tuple[np.memmap, np.memmap, dict]] = {}
+        rows = self.windows.rows
+        # group indices by scene
+        scene_to_indices: dict[str, list[int]] = {}
+        for i in range(len(rows)):
+            scene_to_indices.setdefault(self.windows.scene_id(i), []).append(i)
+        for scene, idxs in scene_to_indices.items():
+            scene_rows = rows[np.asarray(idxs, dtype=np.int64)]
+            crops, valid, index, _manifest = load_sdd_scene_crop_cache(
+                self.cache_dir, scene=scene, crop_size=self.crop_size,
+                obs_frames=self.obs_frames, rows=scene_rows,
+            )
+            # map global row index -> local row index in scene cache
+            local_by_global = {int(g): int(li) for li, g in enumerate(idxs)}
+            caches[scene] = (crops, valid, index, local_by_global)
+        self._scene_caches = caches
+        print(f"[fm_sdd_agent] loaded SDD crop cache from {self.cache_dir} "
+              f"({len(scene_to_indices)} scene(s), {len(rows)} windows)")
+
+    def _valid_view(self) -> np.ndarray:
+        if self._scene_caches is None:
+            return np.zeros(len(self.windows), dtype=bool)
+        out = np.zeros(len(self.windows), dtype=bool)
+        rows = self.windows.rows
+        for i in range(len(rows)):
+            scene = self.windows.scene_id(i)
+            crops, valid, index, local_by_global = self._scene_caches[scene]
+            key = _window_key(rows, i)
+            local = index.get(key)
+            if local is None:
+                raise SDDCropCacheError(
+                    f"SDD crop cache missing key {key} for scene '{scene}'. "
+                    f"Rebuild cache: python -m video_encoder.scripts.build_sdd_crop_cache "
+                    f"--sdd-root <SDD_ROOT> --out {self.cache_dir} --overwrite"
+                )
+            out[i] = bool(valid[local])
+        return out
+
+    def _get_cached(self, idx: int) -> tuple[np.ndarray, bool]:
+        assert self._scene_caches is not None
+        rows = self.windows.rows
+        scene = self.windows.scene_id(idx)
+        crops, valid, index, _local_by_global = self._scene_caches[scene]
+        key = _window_key(rows, idx)
+        local = index.get(key)
+        if local is None:
+            raise SDDCropCacheError(
+                f"SDD crop cache missing key {key} for scene '{scene}'. "
+                f"Rebuild cache: python -m video_encoder.scripts.build_sdd_crop_cache "
+                f"--sdd-root <SDD_ROOT> --out {self.cache_dir} --overwrite"
+            )
+        return crops[local], bool(valid[local])
+
+    # ------------------------------------------------------------------ #
+    # Build (legacy eager decode)
     # ------------------------------------------------------------------ #
     def _build_all(self) -> tuple[np.ndarray, np.ndarray]:
         N = len(self.windows)
@@ -242,21 +417,7 @@ class SDDAgentWindowDataset:
         needed: Sequence[int],
         cache: dict[int, np.ndarray],
     ) -> None:
-        """Fill ``cache`` with one frame array per id in ``needed`` (ascending).
-
-        Primary source: a single forward ``grab()``/``retrieve()`` walk of the
-        ``cv2.VideoCapture`` for ``video_path``.  A frame that cannot be
-        retrieved (mux glitch, or an id at/after the end of the video) is
-        transparently mapped to the most recent successfully decoded frame so
-        the window still gets real pixels instead of a black-crop fallback.
-
-        When ``video_path`` is ``None`` but ``still`` (reference.jpg) is set,
-        the still image is decoded once and serves every requested frame id.
-
-        Frame indexing: SDD annotation ``frame`` ids are 0-based OpenCV ordinals
-        (video frame 0 == annotation ``frame=0``), so ``grab()``/``retrieve()``
-        are stepped directly to each ``frame_id``.
-        """
+        """Fill ``cache`` with one frame array per id in ``needed`` (ascending)."""
         import logging
         import cv2
 
@@ -308,11 +469,27 @@ class SDDAgentWindowDataset:
             cap.release()
 
     def __len__(self) -> int:
-        return len(self.crops)
+        return len(self.windows)
 
     def __getitem__(self, idx: int) -> tuple[np.ndarray, bool]:
         """Return ``(crops [T_obs, C, S, S] uint8, valid bool)`` for ``idx``."""
+        if self._scene_caches is not None:
+            return self._get_cached(idx)
+        assert self.crops is not None
         return self.crops[idx], bool(self.valid[idx])
 
 
-__all__ = ["SDDAgentWindowDataset", "_ordinal_for_frames"]
+__all__ = [
+    "SDDAgentWindowDataset",
+    "SDDCropCacheError",
+    "_ordinal_for_frames",
+    "_window_key",
+    "_make_key_array",
+    "_scene_digest",
+    "load_sdd_scene_crop_cache",
+    "SDD_CROP_CACHE_FORMAT",
+    "SDD_CACHE_MANIFEST",
+    "SDD_CACHE_KEYS",
+    "SDD_CACHE_CROPS",
+    "SDD_CACHE_VALID",
+]
