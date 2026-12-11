@@ -784,11 +784,12 @@ def evaluate_eth_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
                     if torch.is_tensor(v):
                         b[k] = v.to(device)
 
-            # run both models
+            # run both models (FlowMatcher.sample; sampling_steps=10 set on cfg)
+            K = int(cfg_a.denoising_head_preds)
             set_global_seed(args.seed + wi)
-            pred_a, *_ = den_a.sample_from_denoising_model(ba, num_trajs=20, return_all_states=False)
+            pred_a, *_ = den_a.sample(ba, num_trajs=K, return_all_states=False)
             set_global_seed(args.seed + wi)
-            pred_b, *_ = den_b.sample_from_denoising_model(bb, num_trajs=20, return_all_states=False)
+            pred_b, *_ = den_b.sample(bb, num_trajs=K, return_all_states=False)
 
             # shapes: pred [B*K?] depending on model; handle robustly
             # expected: [B, K, A, F, D] or [B*K, A, F, D] etc.
@@ -1045,10 +1046,11 @@ def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
                     if torch.is_tensor(v):
                         b[k] = v.to(device)
 
+            K = int(cfg_a.denoising_head_preds)
             set_global_seed(args.seed + wi)
-            pred_a, *_ = den_a.sample_from_denoising_model(ba, num_trajs=20, return_all_states=False)
+            pred_a, *_ = den_a.sample(ba, num_trajs=K, return_all_states=False)
             set_global_seed(args.seed + wi)
-            pred_b, *_ = den_b.sample_from_denoising_model(bb, num_trajs=20, return_all_states=False)
+            pred_b, *_ = den_b.sample(bb, num_trajs=K, return_all_states=False)
 
             def to_bkafd(pred, B, K, A, F):
                 if pred.ndim == 5:

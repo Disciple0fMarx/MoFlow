@@ -81,3 +81,85 @@ def test_dry_run_cli(tmp_path: Path):
     assert manifest["mode"] == "dry_run"
     metrics = json.loads((out / "eth_ucy" / "metrics_per_sample.json").read_text())
     assert metrics["scenes"]["eth"]["selected_windows"][0]["selection_reason"] == "b_improves_most"
+
+
+def test_real_flowmatcher_sampling_interface():
+    """Guard against regressing to trainer-only sampling method names."""
+    import torch
+    from models.flow_matching import FlowMatcher
+
+    class _Logger:
+        def info(self, *a, **k):
+            pass
+
+        def warning(self, *a, **k):
+            pass
+
+        def debug(self, *a, **k):
+            pass
+
+    class _Cfg:
+        agents = 1
+        objective = "pred_data"
+        sampling_steps = 10
+        solver = "euler"
+        t_schedule = "logit_normal"
+        logit_norm_mean = -0.5
+        logit_norm_std = 1.5
+        fm_wrapper = "direct"
+        fm_rew_sqrt = False
+        fm_in_scaling = False
+        sigma_data = 0.5
+        weight_c = 0.0
+        LOSS_VELOCITY = False
+        future_frames = 12
+        past_frames = 8
+        denoising_head_preds = 20
+        tied_noise = False
+        device = "cpu"
+        MODEL = type("M", (), {"MODEL_OUT_DIM": 24})()
+
+        def get(self, k, d=None):
+            return getattr(self, k, d)
+
+    class _DummyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, y_t, t, x_data, **kwargs):
+            # FlowMatcher expects (model_out, pred_score)
+            return torch.zeros_like(y_t) + self.dummy, None
+
+    cfg = _Cfg()
+    den = FlowMatcher(cfg, _DummyModel(), _Logger())
+
+    assert isinstance(den, FlowMatcher)
+    assert callable(den.sample)
+    assert not hasattr(den, "sample_from_denoising_model")
+
+    x_data = {
+        "batch_size": 1,
+        "past_traj": torch.zeros(1, 1, 8, 6),
+        "fut_traj": torch.zeros(1, 1, 12, 2),
+        "past_traj_original_scale": torch.zeros(1, 1, 8, 6),
+        "fut_traj_original_scale": torch.zeros(1, 1, 12, 2),
+    }
+
+    # Stub internals to exercise FlowMatcher.sample()'s real signature/flow
+    # without depending on a full backbone/model_predictions stack.
+    def _fake_model_predictions(y_t, x, t, flag_print):
+        from models.flow_matching import ModelPrediction
+        return ModelPrediction(pred_vel=torch.zeros_like(y_t), pred_data=torch.zeros_like(y_t), pred_score=None)
+
+    den.model_predictions = _fake_model_predictions
+
+    with torch.inference_mode():
+        pred_traj, pred_traj_at_t, t_seq, y_t_seq, pred_score = den.sample(
+            x_data, num_trajs=20, return_all_states=False
+        )
+    assert pred_traj.shape == (1, 20, 1, 24)
+    assert pred_traj_at_t.shape[0] == 1
+    assert pred_traj_at_t.shape[2] == 20
+    assert t_seq.numel() == 10
+    assert y_t_seq == []
