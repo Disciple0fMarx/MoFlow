@@ -17,6 +17,9 @@ from tools.visualize_stage3_trajectories import (  # noqa: E402
     render_master_figure,
     save_json,
     to_bkafd,
+    _infer_agents_from_state,
+    _apply_agents_to_cfg,
+    _load_state_into_denoiser,
 )
 
 
@@ -182,3 +185,57 @@ def test_to_bkafd_handles_flat_flowmatcher_output():
     out2 = to_bkafd(pred2, B=1, K=20, A=1, F=12, D=2)
     assert out2.shape == (1, 20, 1, 12, 2)
     assert torch.allclose(out2, out)
+
+
+def test_infer_and_apply_agents_from_ckpt_state():
+    import torch
+
+    state = {
+        "model.context_encoder.agent_query_embedding.weight": torch.zeros(1, 128),
+        "model.agent_order_embedding.weight": torch.zeros(1, 128),
+    }
+    n = _infer_agents_from_state(state)
+    assert n == 1
+
+    # minimal cfg-like object
+    class _CE: pass
+    class _Model: pass
+    class _Cfg: pass
+    cfg = _Cfg()
+    cfg.agents = 2
+    cfg.MODEL = _Model()
+    cfg.MODEL.CONTEXT_ENCODER = _CE()
+    cfg.MODEL.CONTEXT_ENCODER.AGENTS = 2
+
+    _apply_agents_to_cfg(cfg, n)
+    assert cfg.agents == 1
+    assert cfg.MODEL.CONTEXT_ENCODER.AGENTS == 1
+
+
+def test_load_state_into_denoiser_accepts_single_agent_embeddings():
+    import torch
+    import torch.nn as nn
+
+    # Simulate checkpoint saved with 1 agent query/order embedding.
+    src = nn.Module()
+    src.context_encoder = nn.Module()
+    src.context_encoder.agent_query_embedding = nn.Embedding(1, 128)
+    src.agent_order_embedding = nn.Embedding(1, 128)
+    state = {f"model.{k}": v for k, v in src.state_dict().items()}
+
+    # Model built with default config (2 agents) would mismatch; rebuilt with inferred=1 should load.
+    n = _infer_agents_from_state(state)
+    assert n == 1
+
+    dst = nn.Module()
+    dst.context_encoder = nn.Module()
+    dst.context_encoder.agent_query_embedding = nn.Embedding(n, 128)
+    dst.agent_order_embedding = nn.Embedding(n, 128)
+
+    # mimic FlowMatcher-style `model.` prefix stripping already handled by loader
+    cleaned = {k.removeprefix("model."): v for k, v in state.items()}
+    dst2, missing, unexpected = _load_state_into_denoiser(dst, cleaned, ckpt_path=None)
+    assert missing == []
+    assert unexpected == []
+    assert dst2.context_encoder.agent_query_embedding.weight.shape == (1, 128)
+    assert dst2.agent_order_embedding.weight.shape == (1, 128)

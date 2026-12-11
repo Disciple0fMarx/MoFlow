@@ -623,7 +623,7 @@ def _set_eval_cfg_common(cfg, device: str):
     return cfg
 
 
-def _load_checkpoint_into_denoiser(denoiser, ckpt_path: Path, device: str):
+def _read_ckpt_state(ckpt_path: Path, device: str):
     torch = _import_torch()
     ckpt = torch.load(str(ckpt_path), map_location=device, weights_only=False)
     state = None
@@ -649,10 +649,44 @@ def _load_checkpoint_into_denoiser(denoiser, ckpt_path: Path, device: str):
     for k, v in state.items():
         nk = k[7:] if k.startswith("module.") else k
         cleaned[nk] = v
-    missing, unexpected = denoiser.load_state_dict(cleaned, strict=False)
+    return cleaned
+
+
+def _infer_agents_from_state(state: dict) -> int | None:
+    for key in (
+        "context_encoder.agent_query_embedding.weight",
+        "agent_order_embedding.weight",
+        "model.context_encoder.agent_query_embedding.weight",
+        "model.agent_order_embedding.weight",
+    ):
+        v = state.get(key)
+        if hasattr(v, "shape") and len(getattr(v, "shape")) == 2:
+            return int(v.shape[0])
+    for k, v in state.items():
+        if k.endswith("agent_query_embedding.weight") or k.endswith("agent_order_embedding.weight"):
+            if hasattr(v, "shape") and len(getattr(v, "shape")) == 2:
+                return int(v.shape[0])
+    return None
+
+
+def _apply_agents_to_cfg(cfg, n_agents: int) -> None:
+    cfg.agents = int(n_agents)
+    if hasattr(cfg, "MODEL") and hasattr(cfg.MODEL, "CONTEXT_ENCODER"):
+        cfg.MODEL.CONTEXT_ENCODER.AGENTS = int(n_agents)
+
+
+def _load_state_into_denoiser(denoiser, state: dict, ckpt_path: Path | None = None):
+    missing, unexpected = denoiser.load_state_dict(state, strict=False)
     # be tolerant but informative
     if missing or unexpected:
-        print(f"[viz] ckpt load: missing={len(missing)} unexpected={len(unexpected)} ({ckpt_path.name})")
+        name = ckpt_path.name if ckpt_path is not None else "<state>"
+        print(f"[viz] ckpt load: missing={len(missing)} unexpected={len(unexpected)} ({name})")
+    return denoiser, missing, unexpected
+
+
+def _load_checkpoint_into_denoiser(denoiser, ckpt_path: Path, device: str):
+    state = _read_ckpt_state(ckpt_path, device)
+    denoiser, _, _ = _load_state_into_denoiser(denoiser, state, ckpt_path=ckpt_path)
     return denoiser
 
 
@@ -713,12 +747,17 @@ def _build_eth_denoiser_for_run(run_dir: Path, scene: str, arm: str, args, devic
         def warning(self, *a, **k): pass
         def debug(self, *a, **k): pass
 
-    model = ETHMotionTransformer(model_config=cfg.MODEL, logger=_Logger(), config=cfg)
-    denoiser = FlowMatcher(cfg, model, logger=_Logger())
     ckpt = run_dir / "models" / "checkpoint_best.pt"
     if not ckpt.exists():
         raise FileNotFoundError(f"Missing checkpoint_best.pt: {ckpt}")
-    _load_checkpoint_into_denoiser(denoiser, ckpt, device)
+    state = _read_ckpt_state(ckpt, device)
+    inferred_agents = _infer_agents_from_state(state)
+    if inferred_agents is not None:
+        _apply_agents_to_cfg(cfg, inferred_agents)
+
+    model = ETHMotionTransformer(model_config=cfg.MODEL, logger=_Logger(), config=cfg)
+    denoiser = FlowMatcher(cfg, model, logger=_Logger())
+    _load_state_into_denoiser(denoiser, state, ckpt_path=ckpt)
     denoiser.to(device)
     denoiser.eval()
     return denoiser, cfg, ckpt, cfg_path
@@ -974,12 +1013,17 @@ def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
             def warning(self, *a, **k): pass
             def debug(self, *a, **k): pass
 
-        model = ETHMotionTransformer(model_config=cfg.MODEL, logger=_Logger(), config=cfg)
-        denoiser = FlowMatcher(cfg, model, logger=_Logger())
         ckpt = run_dir / "models" / "checkpoint_best.pt"
         if not ckpt.exists():
             raise FileNotFoundError(f"Missing checkpoint_best.pt: {ckpt}")
-        _load_checkpoint_into_denoiser(denoiser, ckpt, device)
+        state = _read_ckpt_state(ckpt, device)
+        inferred_agents = _infer_agents_from_state(state)
+        if inferred_agents is not None:
+            _apply_agents_to_cfg(cfg, inferred_agents)
+
+        model = ETHMotionTransformer(model_config=cfg.MODEL, logger=_Logger(), config=cfg)
+        denoiser = FlowMatcher(cfg, model, logger=_Logger())
+        _load_state_into_denoiser(denoiser, state, ckpt_path=ckpt)
         denoiser.to(device).eval()
         return denoiser, cfg, ckpt, cfg_path
 
