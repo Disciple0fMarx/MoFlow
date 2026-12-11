@@ -16,6 +16,7 @@ from tools.visualize_stage3_trajectories import (  # noqa: E402
     render_scene_figure,
     render_master_figure,
     save_json,
+    to_bkafd,
 )
 
 
@@ -163,3 +164,21 @@ def test_real_flowmatcher_sampling_interface():
     assert pred_traj_at_t.shape[2] == 20
     assert t_seq.numel() == 10
     assert y_t_seq == []
+
+
+def test_to_bkafd_handles_flat_flowmatcher_output():
+    import torch
+
+    # FlowMatcher.sample() returns [B, K, A, F*D]
+    pred = torch.arange(1 * 20 * 1 * 24, dtype=torch.float32).reshape(1, 20, 1, 24)
+    out = to_bkafd(pred, B=1, K=20, A=1, F=12, D=2)
+    assert out.shape == (1, 20, 1, 12, 2)
+    # first two coords of first frame map correctly
+    assert torch.allclose(out[0, 0, 0, 0], torch.tensor([0.0, 1.0]))
+    assert torch.allclose(out[0, 0, 0, 1], torch.tensor([2.0, 3.0]))
+
+    # also handle [B, A, K, F*D]
+    pred2 = pred.permute(0, 2, 1, 3)
+    out2 = to_bkafd(pred2, B=1, K=20, A=1, F=12, D=2)
+    assert out2.shape == (1, 20, 1, 12, 2)
+    assert torch.allclose(out2, out)

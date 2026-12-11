@@ -131,6 +131,40 @@ def compute_masd(samples: np.ndarray) -> np.ndarray:
     return total / max(count, 1)
 
 
+def to_bkafd(pred, B: int, K: int, A: int, F: int, D: int = 2):
+    """Normalize FlowMatcher prediction to [B, K, A, F, D].
+
+    Handles FlowMatcher.sample() output [B, K, A, F*D] and common variants.
+    """
+    if pred.ndim == 5:
+        if pred.shape == (B, K, A, F, D):
+            return pred
+        if pred.shape == (B, A, K, F, D):
+            return pred.permute(0, 2, 1, 3, 4)
+        if pred.shape[0] == B * K and pred.shape[1:] == (A, F, D):
+            return pred.reshape(B, K, A, F, D)
+    if pred.ndim == 4:
+        # [B, K, A, F*D] (FlowMatcher.sample default)
+        if pred.shape == (B, K, A, F * D):
+            return pred.reshape(B, K, A, F, D)
+        # [B, A, K, F*D]
+        if pred.shape == (B, A, K, F * D):
+            return pred.reshape(B, A, K, F, D).permute(0, 2, 1, 3, 4)
+        # [B*K, A, F, D]
+        if pred.shape[0] == B * K and pred.shape[1:] == (A, F, D):
+            return pred.reshape(B, K, A, F, D)
+        # [B*K, A, F*D]
+        if pred.shape[0] == B * K and pred.shape[1:] == (A, F * D):
+            return pred.reshape(B, K, A, F, D)
+        # [B, A, F, D] when K==1
+        if K == 1 and pred.shape == (B, A, F, D):
+            return pred[:, None]
+        # [B, A, F*D] when K==1
+        if K == 1 and pred.shape == (B, A, F * D):
+            return pred.reshape(B, 1, A, F, D)
+    raise ValueError(f"Unexpected pred shape {tuple(pred.shape)} for B={B},K={K},A={A},F={F},D={D}")
+
+
 def compute_window_metrics(preds: np.ndarray, gt: np.ndarray) -> dict[str, Any]:
     """Compute per-sample metrics for one window.
 
@@ -791,30 +825,14 @@ def evaluate_eth_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
             set_global_seed(args.seed + wi)
             pred_b, *_ = den_b.sample(bb, num_trajs=K, return_all_states=False)
 
-            # shapes: pred [B*K?] depending on model; handle robustly
-            # expected: [B, K, A, F, D] or [B*K, A, F, D] etc.
-            def to_bkafd(pred, B, K, A, F):
-                if pred.ndim == 5:
-                    # [B,K,A,F,D] or [B,A,K,F,D]
-                    if pred.shape[0] == B and pred.shape[1] == K:
-                        return pred
-                    if pred.shape[0] == B and pred.shape[2] == K:
-                        return pred.permute(0,2,1,3,4)
-                if pred.ndim == 4:
-                    # [B*K,A,F,D]
-                    if pred.shape[0] == B*K:
-                        return pred.reshape(B, K, *pred.shape[1:])
-                    # [B,A,F,D] K==1
-                    if pred.shape[0] == B and K == 1:
-                        return pred[:,None]
-                raise ValueError(f"Unexpected pred shape {tuple(pred.shape)} for B={B},K={K},A={A},F={F}")
+            # shape normalization handled by module-level to_bkafd()
 
             B = int(ba["past_traj"].shape[0])
             A = int(ba["past_traj"].shape[1])
             F = int(cfg_a.future_frames)
             K = int(cfg_a.denoising_head_preds)
-            pred_a = to_bkafd(pred_a, B, K, A, F)
-            pred_b = to_bkafd(pred_b, B, K, A, F)
+            pred_a = to_bkafd(pred_a, B, K, A, F, D=2)
+            pred_b = to_bkafd(pred_b, B, K, A, F, D=2)
 
             # unnormalize predictions (meters/world delta-space as per model convention) and GT
             gt_norm_a = ba["fut_traj"]  # [B,A,F,D]
@@ -1052,22 +1070,11 @@ def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
             set_global_seed(args.seed + wi)
             pred_b, *_ = den_b.sample(bb, num_trajs=K, return_all_states=False)
 
-            def to_bkafd(pred, B, K, A, F):
-                if pred.ndim == 5:
-                    if pred.shape[0] == B and pred.shape[1] == K:
-                        return pred
-                    if pred.shape[0] == B and pred.shape[2] == K:
-                        return pred.permute(0,2,1,3,4)
-                if pred.ndim == 4:
-                    if pred.shape[0] == B*K:
-                        return pred.reshape(B, K, *pred.shape[1:])
-                    if pred.shape[0] == B and K == 1:
-                        return pred[:,None]
-                raise ValueError(f"Unexpected pred shape {tuple(pred.shape)}")
+            # shape normalization handled by module-level to_bkafd()
 
             B = int(ba["past_traj"].shape[0]); A = int(ba["past_traj"].shape[1]); F = int(cfg_a.future_frames); K = int(cfg_a.denoising_head_preds)
-            pred_a = to_bkafd(pred_a, B, K, A, F)
-            pred_b = to_bkafd(pred_b, B, K, A, F)
+            pred_a = to_bkafd(pred_a, B, K, A, F, D=2)
+            pred_b = to_bkafd(pred_b, B, K, A, F, D=2)
 
             pred_a_u = unnormalize_min_max(pred_a[..., :2], fmin_a, fmax_a, -1, 1)[0].detach().cpu().numpy().transpose(1,0,2,3)
             pred_b_u = unnormalize_min_max(pred_b[..., :2], fmin_b, fmax_b, -1, 1)[0].detach().cpu().numpy().transpose(1,0,2,3)
