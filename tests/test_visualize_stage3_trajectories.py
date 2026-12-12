@@ -394,3 +394,70 @@ def test_load_scene_cache_mtime_bypass_still_rejects_size_and_integrity(tmp_path
             homography=ctx2["H"],
             check_video_mtime=False,
         )
+
+
+def test_load_scene_cache_code_hash_mismatch_opt_in(tmp_path):
+    import json
+    import os
+    import pytest
+    from utils.agent_crops import AgentCropCacheError, load_scene_cache
+
+    ctx = _write_min_agent_crop_cache(tmp_path / "code_case")
+    manifest = json.loads(ctx["manifest_path"].read_text(encoding="utf-8"))
+    # simulate transfer/mtime mismatch plus stale code hash (common when tool code changed)
+    manifest["video_mtime_ns"] = int(os.stat(ctx["video_path"]).st_mtime_ns) - 999
+    manifest["code_hash"] = "0" * 64
+    ctx["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+
+    # default strict: code hash mismatch raises
+    with pytest.raises(AgentCropCacheError, match="crop geometry code changed"):
+        load_scene_cache(
+            ctx["scene_dir"],
+            scene=ctx["scene"],
+            crop_size=ctx["crop_size"],
+            past_frames=ctx["past_frames"],
+            stride=ctx["stride"],
+            rotate=False,
+            rotate_time_frame=0,
+            video_path=ctx["video_path"],
+            homography=ctx["H"],
+        )
+
+    # opt-in bypass for code hash (and mtime) should succeed when content/integrity are valid
+    crops, index = load_scene_cache(
+        ctx["scene_dir"],
+        scene=ctx["scene"],
+        crop_size=ctx["crop_size"],
+        past_frames=ctx["past_frames"],
+        stride=ctx["stride"],
+        rotate=False,
+        rotate_time_frame=0,
+        video_path=ctx["video_path"],
+        homography=ctx["H"],
+        check_code=False,
+        check_video_mtime=False,
+    )
+    assert crops.shape == (1, 2, 3, 4, 4)
+    assert index[(780, 1, 0)] == 0
+
+    # but size/homography/integrity must remain strict even with code+mtime bypass
+    ctx2 = _write_min_agent_crop_cache(tmp_path / "code_case_size")
+    manifest2 = json.loads(ctx2["manifest_path"].read_text(encoding="utf-8"))
+    manifest2["video_mtime_ns"] = int(os.stat(ctx2["video_path"]).st_mtime_ns) - 999
+    manifest2["code_hash"] = "0" * 64
+    manifest2["video_size"] = int(manifest2["video_size"]) + 5
+    ctx2["manifest_path"].write_text(json.dumps(manifest2), encoding="utf-8")
+    with pytest.raises(AgentCropCacheError, match="video size changed"):
+        load_scene_cache(
+            ctx2["scene_dir"],
+            scene=ctx2["scene"],
+            crop_size=ctx2["crop_size"],
+            past_frames=ctx2["past_frames"],
+            stride=ctx2["stride"],
+            rotate=False,
+            rotate_time_frame=0,
+            video_path=ctx2["video_path"],
+            homography=ctx2["H"],
+            check_code=False,
+            check_video_mtime=False,
+        )

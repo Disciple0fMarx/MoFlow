@@ -816,14 +816,17 @@ def evaluate_eth_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
         raise ValueError("--eth_data_dir is required for real ETH/UCY visualization")
 
     # dataset for each arm (video mode differs)
+    ignore_crop_video_mtime = bool(getattr(args, "ignore_crop_video_mtime", False))
     ds_a = ETHDataset(cfg=cfg_a, training=False, data_dir=data_dir, subset=scene,
                       video_mode="off", video_dir=args.video_dir, homography_dir=args.homography_dir,
                       crop_cache_dir=args.eth_crop_cache,
-                      check_video_mtime=not bool(getattr(args, "ignore_crop_video_mtime", False)))
+                      check_video_mtime=not ignore_crop_video_mtime,
+                      check_crop_code=not ignore_crop_video_mtime)
     ds_b = ETHDataset(cfg=cfg_b, training=False, data_dir=data_dir, subset=scene,
                       video_mode="full", video_dir=args.video_dir, homography_dir=args.homography_dir,
                       crop_cache_dir=args.eth_crop_cache,
-                      check_video_mtime=not bool(getattr(args, "ignore_crop_video_mtime", False)))
+                      check_video_mtime=not ignore_crop_video_mtime,
+                      check_crop_code=not ignore_crop_video_mtime)
 
     # same ordering/length assumption; ETHDataset is deterministic
     n = min(len(ds_a), len(ds_b))
@@ -1235,7 +1238,7 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument(
         "--ignore-crop-video-mtime",
         action="store_true",
-        help="Opt-in: ignore video.avi mtime mismatches when loading ETH/UCY agent-crop cache (size/hash/integrity checks remain strict). Default is strict.",
+        help="Opt-in: ignore ETH/UCY crop-cache video mtime and code-hash mismatches (size/homography/integrity checks remain strict). Default is strict.",
     )
     p.add_argument("--video_features_root", default="features/resnet18")
     p.add_argument("--out_dir", default="figures/stage3_trajectories")

@@ -238,6 +238,7 @@ class ETHDataset(object):
         homography_dir=None,
         crop_cache_dir=None,
         check_video_mtime=True,
+        check_crop_code=True,
     ):
         self.type = type
         self.imle = imle
@@ -246,6 +247,7 @@ class ETHDataset(object):
         self.homography_dir = homography_dir
         self.crop_cache_dir = crop_cache_dir
         self.check_video_mtime = bool(check_video_mtime)
+        self.check_crop_code = bool(check_crop_code)
         self.subset = subset
         self.frame_ids = []
         self.video_mode = (
@@ -796,6 +798,7 @@ class ETHDataset(object):
                 rotate_time_frame=0,
                 video_path=self._resolve_video_path(scene_name),
                 homography=self.scene_H[scene_name],
+                check_code=bool(getattr(self, "check_crop_code", True)),
                 check_video_mtime=bool(getattr(self, "check_video_mtime", True)),
             )
             caches[scene_name] = (crops, index)
