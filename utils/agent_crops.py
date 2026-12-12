@@ -410,6 +410,7 @@ def load_scene_cache(
     video_path: str | os.PathLike,
     homography: np.ndarray,
     check_code: bool = True,
+    check_video_mtime: bool = True,
 ) -> tuple[np.memmap, dict[tuple[int, int, int], int]]:
     """Strictly open one scene's cache, returning ``(memmap, key_index)``.
 
@@ -486,7 +487,7 @@ def load_scene_cache(
             f"(cache={manifest.get('video_size')}, current={stat.st_size}). "
             f"Rebuild: {hint}"
         )
-    if int(manifest.get("video_mtime_ns", -1)) != int(stat.st_mtime_ns):
+    if check_video_mtime and int(manifest.get("video_mtime_ns", -1)) != int(stat.st_mtime_ns):
         raise AgentCropCacheError(
             f"{manifest_path}: video mtime changed for {video}. Rebuild: {hint}"
         )

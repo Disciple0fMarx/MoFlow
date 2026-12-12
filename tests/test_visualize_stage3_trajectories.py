@@ -239,3 +239,158 @@ def test_load_state_into_denoiser_accepts_single_agent_embeddings():
     assert unexpected == []
     assert dst2.context_encoder.agent_query_embedding.weight.shape == (1, 128)
     assert dst2.agent_order_embedding.weight.shape == (1, 128)
+
+
+def _write_min_agent_crop_cache(tmp_path, *, video_size=16, mtime_ns=None):
+    import json
+    import os
+    import numpy as np
+    from utils.agent_crops import (
+        CACHE_CROPS,
+        CACHE_KEYS,
+        CACHE_MANIFEST,
+        code_digest,
+        make_key_array,
+        scene_manifest_payload,
+    )
+
+    scene = "eth"
+    past_frames = 2
+    crop_size = (4, 4)
+    stride = 10
+    scene_dir = tmp_path / scene
+    scene_dir.mkdir(parents=True, exist_ok=True)
+
+    video_path = tmp_path / "video.avi"
+    video_path.write_bytes(b"0" * video_size)
+    if mtime_ns is not None:
+        os.utime(video_path, ns=(mtime_ns, mtime_ns))
+
+    H = np.eye(3, dtype=np.float64)
+    manifest = scene_manifest_payload(
+        scene=scene,
+        crop_size=crop_size,
+        past_frames=past_frames,
+        future_frames=12,
+        stride=stride,
+        rotate=False,
+        rotate_time_frame=0,
+        num_samples=1,
+        video_path=video_path,
+        video_dir=None,
+        homography=H,
+        homography_dir=None,
+        code_hash=code_digest(),
+    )
+    # deterministic tamper-friendly base
+    if mtime_ns is not None:
+        manifest["video_mtime_ns"] = int(mtime_ns)
+        manifest["video_size"] = int(video_size)
+
+    keys = make_key_array([(780, 1, 0)])
+    np.save(scene_dir / CACHE_KEYS, keys)
+    crops = np.zeros((1, past_frames, 3, crop_size[0], crop_size[1]), dtype=np.uint8)
+    crops.tofile(scene_dir / CACHE_CROPS)
+    (scene_dir / CACHE_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    return {
+        "scene_dir": scene_dir,
+        "scene": scene,
+        "crop_size": crop_size,
+        "past_frames": past_frames,
+        "stride": stride,
+        "video_path": video_path,
+        "H": H,
+        "manifest_path": scene_dir / CACHE_MANIFEST,
+        "crops_path": scene_dir / CACHE_CROPS,
+    }
+
+
+def test_load_scene_cache_mtime_mismatch_opt_in(tmp_path):
+    import json
+    import os
+    import pytest
+    from utils.agent_crops import AgentCropCacheError, load_scene_cache
+
+    ctx = _write_min_agent_crop_cache(tmp_path)
+    # make actual mtime differ from manifest
+    manifest = json.loads(ctx["manifest_path"].read_text(encoding="utf-8"))
+    manifest["video_mtime_ns"] = int(os.stat(ctx["video_path"]).st_mtime_ns) - 999
+    ctx["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(AgentCropCacheError, match="mtime changed"):
+        load_scene_cache(
+            ctx["scene_dir"],
+            scene=ctx["scene"],
+            crop_size=ctx["crop_size"],
+            past_frames=ctx["past_frames"],
+            stride=ctx["stride"],
+            rotate=False,
+            rotate_time_frame=0,
+            video_path=ctx["video_path"],
+            homography=ctx["H"],
+        )
+
+    # opt-in bypass should succeed when only mtime differs
+    crops, index = load_scene_cache(
+        ctx["scene_dir"],
+        scene=ctx["scene"],
+        crop_size=ctx["crop_size"],
+        past_frames=ctx["past_frames"],
+        stride=ctx["stride"],
+        rotate=False,
+        rotate_time_frame=0,
+        video_path=ctx["video_path"],
+        homography=ctx["H"],
+        check_video_mtime=False,
+    )
+    assert crops.shape == (1, 2, 3, 4, 4)
+    assert index[(780, 1, 0)] == 0
+
+
+def test_load_scene_cache_mtime_bypass_still_rejects_size_and_integrity(tmp_path):
+    import json
+    import os
+    import pytest
+    from utils.agent_crops import AgentCropCacheError, load_scene_cache
+
+    # size mismatch should still fail even when mtime bypass is enabled
+    ctx = _write_min_agent_crop_cache(tmp_path / "size_case")
+    manifest = json.loads(ctx["manifest_path"].read_text(encoding="utf-8"))
+    manifest["video_mtime_ns"] = int(os.stat(ctx["video_path"]).st_mtime_ns) - 999
+    manifest["video_size"] = int(manifest["video_size"]) + 123
+    ctx["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(AgentCropCacheError, match="video size changed"):
+        load_scene_cache(
+            ctx["scene_dir"],
+            scene=ctx["scene"],
+            crop_size=ctx["crop_size"],
+            past_frames=ctx["past_frames"],
+            stride=ctx["stride"],
+            rotate=False,
+            rotate_time_frame=0,
+            video_path=ctx["video_path"],
+            homography=ctx["H"],
+            check_video_mtime=False,
+        )
+
+    # integrity mismatch should still fail even when mtime bypass is enabled
+    ctx2 = _write_min_agent_crop_cache(tmp_path / "integrity_case")
+    manifest2 = json.loads(ctx2["manifest_path"].read_text(encoding="utf-8"))
+    manifest2["video_mtime_ns"] = int(os.stat(ctx2["video_path"]).st_mtime_ns) - 999
+    ctx2["manifest_path"].write_text(json.dumps(manifest2), encoding="utf-8")
+    # corrupt crops.dat size
+    with open(ctx2["crops_path"], "ab") as f:
+        f.write(b"\0")
+    with pytest.raises(AgentCropCacheError, match="size .*!= expected"):
+        load_scene_cache(
+            ctx2["scene_dir"],
+            scene=ctx2["scene"],
+            crop_size=ctx2["crop_size"],
+            past_frames=ctx2["past_frames"],
+            stride=ctx2["stride"],
+            rotate=False,
+            rotate_time_frame=0,
+            video_path=ctx2["video_path"],
+            homography=ctx2["H"],
+            check_video_mtime=False,
+        )
