@@ -773,12 +773,19 @@ def _eth_world_to_pixel(pts_world: np.ndarray, scene: str, H: np.ndarray, orig_r
     return pix.reshape(*shape[:-1], 2)
 
 
-def _get_eth_scene_frame_and_H(scene: str, eth_data_dir: Path, anchor_frame: int):
+def _get_eth_scene_frame_and_H(
+    scene: str,
+    eth_data_dir: Path,
+    anchor_frame: int,
+    *,
+    video_dir=None,
+    homography_dir=None,
+):
     import cv2
-    from data.tu_clausthal_eth_ucy_parser import SCENE_FILES, _load_homography, _resolve_scene_file
+    from utils.agent_crops import resolve_scene_homography, resolve_scene_video
 
     # frame
-    vid_path = _resolve_scene_file(eth_data_dir, scene, SCENE_FILES[scene]["video"])
+    vid_path = Path(resolve_scene_video(eth_data_dir, scene, video_dir=video_dir))
     cap = cv2.VideoCapture(str(vid_path))
     if not cap.isOpened():
         raise FileNotFoundError(f"Cannot open ETH/UCY video: {vid_path}")
@@ -788,11 +795,12 @@ def _get_eth_scene_frame_and_H(scene: str, eth_data_dir: Path, anchor_frame: int
     if not ok or frame is None:
         # fallback: frame 0
         cap = cv2.VideoCapture(str(vid_path))
-        ok, frame = cap.read(); cap.release()
+        ok, frame = cap.read()
+        cap.release()
         if not ok or frame is None:
             raise RuntimeError(f"Could not read frame {anchor_frame} from {vid_path}")
     frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    H = _load_homography(eth_data_dir, scene)
+    H = resolve_scene_homography(eth_data_dir, scene, homography_dir=homography_dir)
     # orig_res in dataset is (W,H) = frame shape
     orig_res = (frame.shape[1], frame.shape[0])
     return frame, H, orig_res, vid_path
@@ -922,7 +930,13 @@ def evaluate_eth_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
             # representative anchor: last observed frame index in scene video terms
             anchor = start_frame + max(0, int(cfg_a.past_frames) - 1) * 10
             if anchor not in frame_cache:
-                frame_cache[anchor] = _get_eth_scene_frame_and_H(scene, Path(data_dir), anchor)
+                frame_cache[anchor] = _get_eth_scene_frame_and_H(
+                    scene,
+                    Path(data_dir),
+                    anchor,
+                    video_dir=args.video_dir,
+                    homography_dir=args.homography_dir,
+                )
             bg_img, H, orig_res, vid_path = frame_cache[anchor]
 
             # project to pixels

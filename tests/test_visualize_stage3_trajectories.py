@@ -20,6 +20,7 @@ from tools.visualize_stage3_trajectories import (  # noqa: E402
     _infer_agents_from_state,
     _apply_agents_to_cfg,
     _load_state_into_denoiser,
+    _get_eth_scene_frame_and_H,
 )
 
 
@@ -483,3 +484,48 @@ def test_load_scene_cache_code_hash_mismatch_opt_in(tmp_path):
             check_code=False,
             check_video_mtime=False,
         )
+
+
+def test_get_eth_scene_frame_and_h_uses_public_resolvers(tmp_path):
+    import cv2
+    import numpy as np
+
+    # Build minimal override layout (avoids needing full TU-Clausthal root).
+    video_dir = tmp_path / "videos"
+    hom_dir = tmp_path / "homs"
+    video_dir.mkdir()
+    hom_dir.mkdir()
+
+    H = np.array([[1.0, 0.0, 2.0], [0.0, 1.0, 3.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    np.savetxt(hom_dir / "eth_H.txt", H)
+
+    # Tiny dummy video (3 frames).
+    vid_path = video_dir / "eth.avi"
+    writer = cv2.VideoWriter(
+        str(vid_path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        10.0,
+        (16, 12),
+    )
+    assert writer.isOpened(), "OpenCV could not open MJPG VideoWriter for test"
+    for i in range(3):
+        frame = np.full((12, 16, 3), i * 40, dtype=np.uint8)
+        writer.write(frame)
+    writer.release()
+    assert vid_path.exists() and vid_path.stat().st_size > 0
+
+    frame, H_out, orig_res, vid_out = _get_eth_scene_frame_and_H(
+        "eth",
+        tmp_path / "nonexistent_tu_root",  # should not be used because overrides exist
+        anchor_frame=1,
+        video_dir=video_dir,
+        homography_dir=hom_dir,
+    )
+
+    assert frame.shape == (12, 16, 3)
+    assert frame.dtype == np.uint8
+    # frame 1 was filled with value 40 (BGR written by cv2, read back as RGB by helper)
+    assert int(frame.mean()) == 40
+    np.testing.assert_allclose(H_out, H)
+    assert orig_res == (16, 12)
+    assert Path(vid_out) == vid_path
