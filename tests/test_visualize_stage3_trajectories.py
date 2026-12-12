@@ -461,3 +461,25 @@ def test_load_scene_cache_code_hash_mismatch_opt_in(tmp_path):
             check_code=False,
             check_video_mtime=False,
         )
+
+    # homography mismatch must still fail
+    ctx3 = _write_min_agent_crop_cache(tmp_path / "code_case_h")
+    manifest3 = json.loads(ctx3["manifest_path"].read_text(encoding="utf-8"))
+    manifest3["video_mtime_ns"] = int(os.stat(ctx3["video_path"]).st_mtime_ns) - 999
+    manifest3["code_hash"] = "0" * 64
+    manifest3["homography_sha256"] = "f" * 64
+    ctx3["manifest_path"].write_text(json.dumps(manifest3), encoding="utf-8")
+    with pytest.raises(AgentCropCacheError, match="homography changed"):
+        load_scene_cache(
+            ctx3["scene_dir"],
+            scene=ctx3["scene"],
+            crop_size=ctx3["crop_size"],
+            past_frames=ctx3["past_frames"],
+            stride=ctx3["stride"],
+            rotate=False,
+            rotate_time_frame=0,
+            video_path=ctx3["video_path"],
+            homography=ctx3["H"],
+            check_code=False,
+            check_video_mtime=False,
+        )
