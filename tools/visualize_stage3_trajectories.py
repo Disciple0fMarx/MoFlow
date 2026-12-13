@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Stage-3 trajectory rollout visualizations for ETH/UCY and SDD.
 
-Renders side-by-side Arm A (agent-centric, global video off) vs Arm B
-(tri-modal, global video full) predictions using locked ``checkpoint_best.pt``
-checkpoints. Supports real-data evaluation and a synthetic ``--dry_run`` mode
-that requires no datasets/checkpoints.
+Renders publication-quality ``Full Frame | Close-Up`` dual panels for selected
+windows using locked ``checkpoint_best.pt`` checkpoints.  Window selection modes
+(``best``/``worst``/``random``/``mixed``) are deterministic and can be capped
+with ``--max_eval_windows``; ``random`` only rolls out the chosen samples.
+Supports real-data evaluation and a synthetic ``--dry_run`` mode that requires
+no datasets/checkpoints.
 """
 from __future__ import annotations
 
@@ -43,6 +45,8 @@ matplotlib.rcParams.update(
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -61,11 +65,15 @@ SDD_SCENES = (
 )
 
 STYLE = {
-    "obs": {"color": "#00B4D8", "linestyle": "-", "linewidth": 1.8, "marker": "o", "markersize": 3.0, "label": "Observed past"},
-    "gt": {"color": "#2EC4B6", "linestyle": "--", "linewidth": 2.2, "marker": "*", "markersize": 5.0, "label": "Ground truth future"},
-    "samples": {"color": "#FF9F1C", "linestyle": "-", "linewidth": 0.8, "alpha": 0.28, "label": "K=20 samples"},
-    "best": {"color": "#FF0054", "linestyle": "-", "linewidth": 2.4, "marker": "D", "markersize": 3.5, "label": "Best-of-20"},
+    "obs": {"color": "#0077B6", "linestyle": "-", "linewidth": 1.6, "marker": "o", "markersize": 3.0, "label": "Observed past"},
+    "gt": {"color": "#00A878", "linestyle": "-", "linewidth": 2.0, "marker": "*", "markersize": 6.0, "label": "Ground truth future"},
+    "samples": {"color": "#FF9F1C", "linestyle": "-", "linewidth": 0.8, "alpha": 0.45, "marker": "o", "markersize": 1.8, "label": "K=20 predictions"},
+    "best": {"color": "#E63946", "linestyle": "-", "linewidth": 2.2, "marker": "D", "markersize": 3.2, "label": "Best-of-20"},
+    "crop": {"cmap": "viridis", "label": "Past crop boxes"},
 }
+
+SELECTION_MODES = ("best", "worst", "random", "mixed")
+ARM_CHOICES = ("B", "A", "both")
 
 
 def _import_torch():
@@ -232,6 +240,7 @@ class WindowRecord:
     bg_extent: tuple[float, float, float, float] | None = None
     invert_y: bool = False
     coord_note: str = ""
+    crop_size: int = 96
 
     def to_jsonable(self) -> dict[str, Any]:
         return {
@@ -240,6 +249,7 @@ class WindowRecord:
             "window_index": self.window_index,
             "sample_key": self.sample_key,
             "coord_note": self.coord_note,
+            "crop_size": int(self.crop_size),
             "metrics_arm_a": self.metrics_a,
             "metrics_arm_b": self.metrics_b,
             "delta_B_minus_A": {
@@ -250,7 +260,12 @@ class WindowRecord:
         }
 
 
-def choose_representative_windows(records: list[WindowRecord], num_samples: int = 4) -> list[dict[str, Any]]:
+def choose_representative_windows(
+    records: list[WindowRecord],
+    num_samples: int = 4,
+    arms: tuple[str, ...] = ("A", "B"),
+    rank_arm: str = "B",
+) -> list[dict[str, Any]]:
     if not records:
         return []
     n = min(num_samples, len(records))
@@ -265,10 +280,21 @@ def choose_representative_windows(records: list[WindowRecord], num_samples: int 
                 used.add(i)
                 return
 
-    # 1) B improves most over A (lower ADE_min is better)
-    take("b_improves_most", sorted(idxs, key=lambda i: (records[i].metrics_b["ADE_min"] - records[i].metrics_a["ADE_min"])))
-    # 2) A beats B
-    take("a_beats_b", sorted(idxs, key=lambda i: (records[i].metrics_a["ADE_min"] - records[i].metrics_b["ADE_min"])))
+    has_a = "A" in arms
+    has_b = "B" in arms
+    rank = "a" if rank_arm == "A" else "b"
+    rank_key = "metrics_a" if rank_arm == "A" else "metrics_b"
+
+    if has_a and has_b:
+        # 1) B improves most over A (lower ADE_min is better)
+        take("b_improves_most", sorted(idxs, key=lambda i: (records[i].metrics_b["ADE_min"] - records[i].metrics_a["ADE_min"])))
+        # 2) A beats B
+        take("a_beats_b", sorted(idxs, key=lambda i: (records[i].metrics_a["ADE_min"] - records[i].metrics_b["ADE_min"])))
+    else:
+        # Single-arm ranking: show the best and worst window for the run arm.
+        take(f"{rank}_best", sorted(idxs, key=lambda i: records[i].__dict__[rank_key]["ADE_min"]))
+        take(f"{rank}_worst", sorted(idxs, key=lambda i: records[i].__dict__[rank_key]["ADE_min"], reverse=True))
+
     # 3) high-diversity / turning trajectory
     def turn_div(i: int) -> float:
         r = records[i]
@@ -289,11 +315,100 @@ def choose_representative_windows(records: list[WindowRecord], num_samples: int 
             used.add(i)
 
     out = []
-    for reason, i in picks[:n]:
+    for sample_index, (reason, i) in enumerate(picks[:n]):
         rec = records[i].to_jsonable()
         rec["selection_reason"] = reason
+        rec["sample_index"] = sample_index
         out.append(rec)
     return out
+
+
+# --------------------------- window planning ------------------------------
+
+def candidate_window_indices(num_windows: int, max_eval_windows: int, seed: int) -> list[int]:
+    """Deterministically subsample at most ``max_eval_windows`` candidates.
+
+    ``max_eval_windows <= 0`` (or larger than the split) evaluates everything.
+    """
+    n = max(0, int(num_windows))
+    if n == 0:
+        return []
+    m = int(max_eval_windows)
+    if m <= 0 or m >= n:
+        return list(range(n))
+    rng = np.random.default_rng(int(seed))
+    return [int(i) for i in np.sort(rng.choice(n, size=m, replace=False))]
+
+
+def random_window_indices(num_windows: int, num_samples: int, seed: int) -> list[int]:
+    """Deterministic random choice of windows (seeded ``default_rng``)."""
+    n = max(0, int(num_windows))
+    if n == 0:
+        return []
+    k = min(max(0, int(num_samples)), n)
+    if k == 0:
+        return []
+    if k == n:
+        return list(range(n))
+    rng = np.random.default_rng(int(seed))
+    return [int(i) for i in np.sort(rng.choice(n, size=k, replace=False))]
+
+
+def plan_eval_indices(num_windows: int, args) -> list[int]:
+    """Windows that actually need a rollout for the requested selection mode."""
+    if getattr(args, "selection", "mixed") == "random":
+        return random_window_indices(num_windows, int(args.num_samples), int(args.seed))
+    return candidate_window_indices(num_windows, int(getattr(args, "max_eval_windows", 256)), int(args.seed))
+
+
+def _arm_metrics(rec: WindowRecord, arm: str) -> dict[str, Any]:
+    return rec.metrics_a if arm == "A" else rec.metrics_b
+
+
+def select_records(
+    records: list[WindowRecord],
+    num_samples: int,
+    selection: str,
+    seed: int,
+    rank_arm: str = "B",
+    arms: tuple[str, ...] = ("A", "B"),
+) -> list[dict[str, Any]]:
+    """Rank/subsample already-evaluated records for rendering.
+
+    ``records`` must already be the candidate set (for ``random`` this is the
+    fast-path subset chosen before inference).
+    """
+    if not records:
+        return []
+    if selection not in SELECTION_MODES:
+        raise ValueError(f"Unknown selection mode {selection!r}; expected one of {SELECTION_MODES}")
+
+    k = min(max(0, int(num_samples)), len(records))
+    if k == 0:
+        return []
+
+    if selection == "random":
+        return [_selection_entry(records[i], "random", i) for i in range(k)]
+
+    if selection in ("best", "worst"):
+        reverse = selection == "worst"
+        ordered = sorted(
+            range(len(records)),
+            key=lambda i: (_arm_metrics(records[i], rank_arm)["ADE_min"], records[i].window_index),
+            reverse=reverse,
+        )[:k]
+        reason = f"{selection}_{rank_arm.lower()}"
+        return [_selection_entry(records[i], reason, j) for j, i in enumerate(ordered)]
+
+    # mixed
+    return choose_representative_windows(records, num_samples=k, arms=arms, rank_arm=rank_arm)
+
+
+def _selection_entry(rec: WindowRecord, reason: str, sample_index: int) -> dict[str, Any]:
+    entry = rec.to_jsonable()
+    entry["selection_reason"] = reason
+    entry["sample_index"] = int(sample_index)
+    return entry
 
 
 def _set_limits(ax, obs: np.ndarray, gt: np.ndarray, preds: np.ndarray, bg_extent=None, invert_y=False, margin_ratio=0.2):
@@ -372,12 +487,334 @@ def _plot_panel(ax, rec: WindowRecord, arm: str, title: str):
             bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.82, "edgecolor": "#444444"})
 
 
-def _legend_handles():
-    from matplotlib.lines import Line2D
+def compute_crop_boxes(centers: np.ndarray, crop_size: int | float) -> np.ndarray:
+    """Return ``[T, 4]`` ``(x0, y0, x1, y1)`` crop boxes centred on pixel points."""
+    c = np.asarray(centers, dtype=np.float64).reshape(-1, 2)
+    side = float(crop_size)
+    half = side / 2.0
+    x0 = c[:, 0] - half
+    y0 = c[:, 1] - half
+    return np.stack([x0, y0, x0 + side, y0 + side], axis=1)
 
+
+def _robust_limits(
+    points: np.ndarray,
+    margin_ratio: float = 0.18,
+    percentile: float = 99.5,
+) -> tuple[float, float, float, float]:
+    """Axis limits with percentile outlier clamping and fractional padding."""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if pts.size == 0:
+        return (0.0, 1.0, 0.0, 1.0)
+    finite = np.isfinite(pts).all(axis=1)
+    pts = pts[finite]
+    if pts.size == 0:
+        return (0.0, 1.0, 0.0, 1.0)
+    if len(pts) >= 8:
+        lo = np.percentile(pts, 100.0 - percentile, axis=0)
+        hi = np.percentile(pts, percentile, axis=0)
+    else:
+        lo = pts.min(axis=0)
+        hi = pts.max(axis=0)
+    span = np.maximum(hi - lo, 1.0)
+    pad = span * float(margin_ratio)
+    return (float(lo[0] - pad[0]), float(hi[0] + pad[0]), float(lo[1] - pad[1]), float(hi[1] + pad[1]))
+
+
+def _draw_crop_span(ax, boxes: np.ndarray, *, linewidth: float = 1.0, envelope: bool = True):
+    """Draw progressive per-step crop boxes plus their union envelope."""
+    boxes = np.asarray(boxes, dtype=np.float64).reshape(-1, 4)
+    if len(boxes) == 0:
+        return None
+    cmap = plt.get_cmap(STYLE["crop"]["cmap"])
+    n = len(boxes)
+    for t, (x0, y0, x1, y1) in enumerate(boxes):
+        frac = t / max(n - 1, 1)
+        color = cmap(0.12 + 0.78 * frac)
+        alpha = 0.22 + 0.78 * frac
+        ax.add_patch(
+            Rectangle(
+                (x0, y0),
+                x1 - x0,
+                y1 - y0,
+                fill=False,
+                edgecolor=color,
+                alpha=alpha,
+                linewidth=linewidth,
+                zorder=3,
+            )
+        )
+    if not envelope:
+        return None
+    ux0, uy0 = boxes[:, 0].min(), boxes[:, 1].min()
+    ux1, uy1 = boxes[:, 2].max(), boxes[:, 3].max()
+    env = Rectangle(
+        (ux0, uy0),
+        ux1 - ux0,
+        uy1 - uy0,
+        fill=False,
+        edgecolor="#6A4C93",
+        linestyle="--",
+        linewidth=1.2,
+        alpha=0.9,
+        zorder=3,
+    )
+    ax.add_patch(env)
+    return (ux0, uy0, ux1, uy1)
+
+
+def _draw_agent_tracks(ax, rec: WindowRecord, arm: str, rep: int, *, scale: float = 1.0):
+    obs = rec.obs
+    gt = rec.gt
+    preds = rec.preds_a if arm == "A" else rec.preds_b
+    for ai in range(gt.shape[0]):
+        is_rep = ai == rep
+        alpha_mul = 1.0 if is_rep else 0.28
+        lw_mul = 1.0 if is_rep else 0.65
+        o = as_xy(obs[ai])
+        g = as_xy(gt[ai])
+        k = as_bundle(preds[ai])
+        for j in range(k.shape[0]):
+            ax.plot(
+                k[j, :, 0],
+                k[j, :, 1],
+                color=STYLE["samples"]["color"],
+                alpha=STYLE["samples"]["alpha"] * alpha_mul,
+                linewidth=STYLE["samples"]["linewidth"] * lw_mul * scale,
+                zorder=2,
+            )
+            if is_rep:
+                ax.scatter(
+                    [k[j, -1, 0]],
+                    [k[j, -1, 1]],
+                    color=STYLE["samples"]["color"],
+                    s=8,
+                    alpha=0.8,
+                    zorder=2,
+                )
+        best, _idx, _ = select_best_of_k(k[None, ...], g[None, ...])
+        b = as_xy(best[0])
+        ax.plot(
+            o[:, 0],
+            o[:, 1],
+            color=STYLE["obs"]["color"],
+            linestyle=STYLE["obs"]["linestyle"],
+            linewidth=STYLE["obs"]["linewidth"] * lw_mul * scale,
+            marker=STYLE["obs"]["marker"],
+            markersize=STYLE["obs"]["markersize"] * (1.0 if is_rep else 0.8),
+            zorder=4,
+        )
+        ax.plot(
+            g[:, 0],
+            g[:, 1],
+            color=STYLE["gt"]["color"],
+            linestyle=STYLE["gt"]["linestyle"],
+            linewidth=STYLE["gt"]["linewidth"] * lw_mul * scale,
+            marker=STYLE["gt"]["marker"],
+            markersize=STYLE["gt"]["markersize"] * (1.0 if is_rep else 0.7),
+            zorder=5,
+        )
+        ax.plot(
+            b[:, 0],
+            b[:, 1],
+            color=STYLE["best"]["color"],
+            linestyle=STYLE["best"]["linestyle"],
+            linewidth=STYLE["best"]["linewidth"] * lw_mul * scale,
+            marker=STYLE["best"]["marker"],
+            markersize=STYLE["best"]["markersize"] * (1.0 if is_rep else 0.7),
+            zorder=6,
+        )
+        if is_rep:
+            # Anchor of the observed past (last observed step).
+            ax.scatter(
+                [o[-1, 0]],
+                [o[-1, 1]],
+                s=70,
+                facecolor="white",
+                edgecolor=STYLE["obs"]["color"],
+                linewidth=1.5,
+                zorder=8,
+            )
+            ax.scatter([g[-1, 0]], [g[-1, 1]], color=STYLE["gt"]["color"], marker="s", s=34, zorder=7)
+            ax.scatter([b[-1, 0]], [b[-1, 1]], color=STYLE["best"]["color"], marker="D", s=30, zorder=7)
+
+
+def _dual_legend_handles(n_obs: int):
     return [
         Line2D([0], [0], color=STYLE["obs"]["color"], lw=2, marker="o", label=STYLE["obs"]["label"]),
-        Line2D([0], [0], color=STYLE["gt"]["color"], lw=2, ls="--", marker="*", label=STYLE["gt"]["label"]),
+        Rectangle(
+            (0, 0),
+            1,
+            1,
+            fill=False,
+            edgecolor=plt.get_cmap(STYLE["crop"]["cmap"])(0.7),
+            linestyle="-",
+            label=f"Past crop boxes (t=1..{n_obs})",
+        ),
+        Line2D([0], [0], color=STYLE["gt"]["color"], lw=2, marker="*", label=STYLE["gt"]["label"]),
+        Line2D([0], [0], color=STYLE["samples"]["color"], lw=2, alpha=0.6, marker="o", label=STYLE["samples"]["label"]),
+        Line2D([0], [0], color=STYLE["best"]["color"], lw=2, marker="D", label=STYLE["best"]["label"]),
+    ]
+
+
+def render_sample_figure(
+    rec: WindowRecord,
+    dataset: str,
+    selection: str,
+    out_dir: Path,
+    sample_index: int,
+    *,
+    rank_arm: str = "B",
+    display_arm: str = "B",
+    dpi: int = 300,
+) -> dict[str, str]:
+    """Render one ``1x2`` (Full Frame | Close-Up) publication figure."""
+    ensure_dir(out_dir)
+    metrics = _arm_metrics(rec, rank_arm)
+    preds = rec.preds_a if display_arm == "A" else rec.preds_b
+    rep = int(metrics.get("representative_agent", 0))
+    rep = max(0, min(rep, rec.gt.shape[0] - 1))
+
+    boxes = compute_crop_boxes(rec.obs[rep], rec.crop_size)
+    zoom_pts = np.concatenate(
+        [
+            np.asarray(rec.obs[rep], dtype=np.float64).reshape(-1, 2),
+            np.asarray(rec.gt[rep], dtype=np.float64).reshape(-1, 2),
+            as_bundle(preds[rep]).reshape(-1, 2),
+            boxes.reshape(-1, 2),
+        ],
+        axis=0,
+    )
+    zx0, zx1, zy0, zy1 = _robust_limits(zoom_pts, margin_ratio=0.18)
+    if rec.bg_image is not None:
+        bh, bw = rec.bg_image.shape[:2]
+        zx0, zx1 = max(0.0, zx0), min(float(bw), zx1)
+        zy0, zy1 = max(0.0, zy0), min(float(bh), zy1)
+        if zx1 <= zx0:
+            zx0, zx1 = 0.0, float(bw)
+        if zy1 <= zy0:
+            zy0, zy1 = 0.0, float(bh)
+
+    fig, axes = plt.subplots(1, 2, figsize=(11.0, 5.0), squeeze=False)
+    ax_full, ax_zoom = axes[0, 0], axes[0, 1]
+
+    for ax, title in ((ax_full, "Full Frame"), (ax_zoom, "Close-Up")):
+        if rec.bg_image is not None:
+            if rec.bg_extent is not None:
+                ax.imshow(rec.bg_image, extent=rec.bg_extent, origin="upper", zorder=0, interpolation="nearest")
+            else:
+                ax.imshow(rec.bg_image, origin="upper", zorder=0, interpolation="nearest")
+        _draw_crop_span(ax, boxes)
+        _draw_agent_tracks(ax, rec, display_arm, rep)
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(False)
+        ax.set_title(title)
+
+    # Full-frame viewport (dashed rectangle showing what the close-up shows).
+    if rec.bg_image is not None:
+        bh, bw = rec.bg_image.shape[:2]
+        ax_full.set_xlim(0, bw)
+        ax_full.set_ylim(bh, 0)
+    else:
+        full_pts = np.concatenate(
+            [
+                np.asarray(rec.obs, dtype=np.float64).reshape(-1, 2),
+                np.asarray(rec.gt, dtype=np.float64).reshape(-1, 2),
+                as_bundle(preds).reshape(-1, 2),
+                boxes.reshape(-1, 2),
+            ],
+            axis=0,
+        )
+        fx0, fx1, fy0, fy1 = _robust_limits(full_pts, margin_ratio=0.12)
+        ax_full.set_xlim(fx0, fx1)
+        ax_full.set_ylim(fy1, fy0)
+    ax_full.add_patch(
+        Rectangle(
+            (zx0, zy0),
+            max(zx1 - zx0, 1e-6),
+            max(zy1 - zy0, 1e-6),
+            fill=False,
+            edgecolor="#111111",
+            linestyle="--",
+            linewidth=1.4,
+            zorder=9,
+        )
+    )
+
+    ax_zoom.set_xlim(zx0, zx1)
+    if rec.invert_y:
+        ax_zoom.set_ylim(zy1, zy0)
+    else:
+        ax_zoom.set_ylim(zy0, zy1)
+
+    n_obs = int(rec.obs[rep].shape[0])
+    fig.legend(
+        handles=_dual_legend_handles(n_obs),
+        loc="lower center",
+        ncol=5,
+        frameon=True,
+        bbox_to_anchor=(0.5, 0.005),
+    )
+    fig.suptitle(
+        f"{dataset.upper()} / {rec.scene} | Sample #{sample_index} "
+        f"(win {rec.window_index}, {selection}) | "
+        f"ADE_min={metrics['ADE_min']:.3f}, FDE_min={metrics['FDE_min']:.3f}, MASD={metrics['MASD']:.3f}",
+        fontsize=12,
+        y=0.995,
+    )
+    fig.subplots_adjust(left=0.04, right=0.995, top=0.90, bottom=0.13, wspace=0.06)
+
+    stem = f"sample_{sample_index:02d}"
+    png = out_dir / f"{stem}.png"
+    pdf = out_dir / f"{stem}.pdf"
+    # Avoid a second expensive tight-bbox render on every save (the layout is
+    # already fixed by subplots_adjust above).  This keeps multi-sample runs fast
+    # on CPU while preserving 300 DPI for the PNG.
+    with matplotlib.rc_context({"savefig.bbox": None, "savefig.pad_inches": 0.02}):
+        fig.savefig(png, dpi=dpi)
+        fig.savefig(pdf, dpi=min(dpi, 150))
+    plt.close(fig)
+    return {"png": str(png), "pdf": str(pdf)}
+
+
+def render_selection(
+    scene: str,
+    dataset: str,
+    records: list[WindowRecord],
+    selected: list[dict[str, Any]],
+    out_dir: Path,
+    *,
+    selection: str = "mixed",
+    rank_arm: str = "B",
+    display_arm: str = "B",
+    dpi: int = 300,
+) -> list[dict[str, str]]:
+    ensure_dir(out_dir)
+    by_wid = {r.window_index: r for r in records}
+    outputs: list[dict[str, str]] = []
+    for sample_index, entry in enumerate(selected):
+        wid = int(entry["window_index"])
+        if wid not in by_wid:
+            continue
+        paths = render_sample_figure(
+            by_wid[wid],
+            dataset,
+            selection,
+            out_dir,
+            sample_index,
+            rank_arm=rank_arm,
+            display_arm=display_arm,
+            dpi=dpi,
+        )
+        entry["images"] = paths
+        outputs.append(paths)
+    return outputs
+
+
+def _legend_handles():
+    return [
+        Line2D([0], [0], color=STYLE["obs"]["color"], lw=2, marker="o", label=STYLE["obs"]["label"]),
+        Line2D([0], [0], color=STYLE["gt"]["color"], lw=2, marker="*", label=STYLE["gt"]["label"]),
         Line2D([0], [0], color=STYLE["samples"]["color"], lw=2, alpha=0.5, label=STYLE["samples"]["label"]),
         Line2D([0], [0], color=STYLE["best"]["color"], lw=2, marker="D", label=STYLE["best"]["label"]),
     ]
@@ -511,40 +948,84 @@ def make_synthetic_records(dataset: str, scenes: list[str], n_windows: int = 6, 
     return out
 
 
-def run_dry_run(out_dir: Path, num_samples: int, seed: int) -> None:
+def run_dry_run(out_dir: Path, args) -> None:
+    num_samples = int(args.num_samples)
+    seed = int(args.seed)
+    selection = str(args.selection)
+    rank_arm = str(args.rank_arm)
+    display_arm = "B" if args.arm in ("B", "both") else "A"
     set_global_seed(seed)
     all_outputs = {}
-    for dataset, scenes in [("eth_ucy", list(ETH_SCENES)), ("sdd", list(SDD_SCENES))]:
-        data = make_synthetic_records(dataset, scenes, n_windows=max(6, num_samples + 2), seed=seed)
+    datasets = []
+    if args.dataset in ("eth_ucy", "all"):
+        datasets.append(("eth_ucy", list(ETH_SCENES)))
+    if args.dataset in ("sdd", "all"):
+        datasets.append(("sdd", list(SDD_SCENES)))
+    for dataset, scenes in datasets:
+        n_windows = max(12, num_samples + 2)
+        data = make_synthetic_records(dataset, scenes, n_windows=n_windows, seed=seed)
         ds_out = ensure_dir(out_dir / dataset)
         metrics_payload = {
             "dataset": dataset,
             "mode": "dry_run",
             "seed": seed,
+            "selection": selection,
             "scenes": {},
         }
         flagship: dict[str, WindowRecord] = {}
         for scene, recs in data.items():
-            selected = choose_representative_windows(recs, num_samples=num_samples)
+            eval_idx = plan_eval_indices(len(recs), args)
+            candidates = [recs[i] for i in eval_idx]
+            selected = select_records(
+                candidates,
+                num_samples=num_samples,
+                selection=selection,
+                seed=seed,
+                rank_arm=rank_arm,
+            )
+            scene_out = ensure_dir(ds_out / scene)
+            render_selection(
+                scene,
+                dataset,
+                candidates,
+                selected,
+                scene_out,
+                selection=selection,
+                rank_arm=rank_arm,
+                display_arm=display_arm,
+            )
+            scene_manifest = {
+                "dataset": dataset,
+                "scene": scene,
+                "mode": "dry_run",
+                "selection": selection,
+                "rank_arm": rank_arm,
+                "seed": seed,
+                "num_samples_requested": num_samples,
+                "num_windows_total": len(recs),
+                "num_windows_evaluated": len(candidates),
+                "selected": selected,
+            }
+            save_json(scene_out / "selection_manifest.json", scene_manifest)
             metrics_payload["scenes"][scene] = {
-                "num_windows_evaluated": len(recs),
+                "num_windows_evaluated": len(candidates),
                 "selected_windows": selected,
                 "all_windows": [r.to_jsonable() for r in recs],
+                "selection_manifest": str(scene_out / "selection_manifest.json"),
             }
-            paths = render_scene_figure(scene, dataset, recs, selected, ds_out)
-            # flagship = first selected (B improves most) if available
             flag_id = selected[0]["window_index"] if selected else recs[0].window_index
             flagship[scene] = next(r for r in recs if r.window_index == flag_id)
-            metrics_payload["scenes"][scene]["figure"] = paths
-            metrics_payload["scenes"][scene]["flagship_window_index"] = flag_id
 
         save_json(ds_out / "metrics_per_sample.json", metrics_payload)
-        save_json(ds_out / "selected_windows.json", {s: metrics_payload["scenes"][s]["selected_windows"] for s in metrics_payload["scenes"]})
+        save_json(
+            ds_out / "selected_windows.json",
+            {s: metrics_payload["scenes"][s]["selected_windows"] for s in metrics_payload["scenes"]},
+        )
         master_name = f"master_{dataset}_comparison"
         master = render_master_figure(dataset, scenes, flagship, ds_out, master_name)
         all_outputs[dataset] = {"out_dir": str(ds_out), "master": master}
 
-    save_json(out_dir / "dry_run_manifest.json", {"mode": "dry_run", "seed": seed, "outputs": all_outputs})
+    save_json(out_dir / "dry_run_manifest.json", {"mode": "dry_run", "seed": seed, "selection": selection, "outputs": all_outputs})
     print(json.dumps({"dry_run": True, "out_dir": str(out_dir), "outputs": all_outputs}, indent=2))
 
 
@@ -806,168 +1287,173 @@ def _get_eth_scene_frame_and_H(
     return frame, H, orig_res, vid_path
 
 
+def _requested_arms(args) -> list[str]:
+    arm = getattr(args, "arm", "B")
+    return ["B", "A"] if arm == "both" else [arm]
+
+
+def _display_arm(args) -> str:
+    return "B" if getattr(args, "arm", "B") in ("B", "both") else "A"
+
+
 def evaluate_eth_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, Any]]:
     torch = _import_torch()
-    from torch.utils.data import DataLoader
+    from torch.utils.data import DataLoader, Subset
     from data.dataloader_eth_ucy import ETHDataset, seq_collate_eth
     from utils.normalization import unnormalize_min_max
 
     device = args.device
+    arms = _requested_arms(args)
     results_dir = Path(args.eth_results_dir)
-    run_a = _find_stage3_run(results_dir, "eth_ucy", scene, "A")
-    run_b = _find_stage3_run(results_dir, "eth_ucy", scene, "B")
-    den_a, cfg_a, ckpt_a, cfgp_a = _build_eth_denoiser_for_run(run_a, scene, "A", args, device)
-    den_b, cfg_b, ckpt_b, cfgp_b = _build_eth_denoiser_for_run(run_b, scene, "B", args, device)
+    runs = {a: _find_stage3_run(results_dir, "eth_ucy", scene, a) for a in arms}
+
+    denoisers: dict[str, Any] = {}
+    cfgs: dict[str, Any] = {}
+    ckpts: dict[str, Path] = {}
+    cfgps: dict[str, Path] = {}
+    for arm in arms:
+        den, cfg, ckpt, cfgp = _build_eth_denoiser_for_run(runs[arm], scene, arm, args, device)
+        denoisers[arm], cfgs[arm], ckpts[arm], cfgps[arm] = den, cfg, ckpt, cfgp
 
     data_dir = args.eth_data_dir
     if not data_dir:
         raise ValueError("--eth_data_dir is required for real ETH/UCY visualization")
 
-    # dataset for each arm (video mode differs)
     ignore_crop_video_mtime = bool(getattr(args, "ignore_crop_video_mtime", False))
-    ds_a = ETHDataset(cfg=cfg_a, training=False, data_dir=data_dir, subset=scene,
-                      video_mode="off", video_dir=args.video_dir, homography_dir=args.homography_dir,
-                      crop_cache_dir=args.eth_crop_cache,
-                      check_video_mtime=not ignore_crop_video_mtime,
-                      check_crop_code=not ignore_crop_video_mtime)
-    ds_b = ETHDataset(cfg=cfg_b, training=False, data_dir=data_dir, subset=scene,
-                      video_mode="full", video_dir=args.video_dir, homography_dir=args.homography_dir,
-                      crop_cache_dir=args.eth_crop_cache,
-                      check_video_mtime=not ignore_crop_video_mtime,
-                      check_crop_code=not ignore_crop_video_mtime)
+    datasets: dict[str, Any] = {}
+    for arm in arms:
+        video_mode = "off" if arm == "A" else "full"
+        datasets[arm] = ETHDataset(
+            cfg=cfgs[arm],
+            training=False,
+            data_dir=data_dir,
+            subset=scene,
+            video_mode=video_mode,
+            video_dir=args.video_dir,
+            homography_dir=args.homography_dir,
+            crop_cache_dir=args.eth_crop_cache,
+            check_video_mtime=not ignore_crop_video_mtime,
+            check_crop_code=not ignore_crop_video_mtime,
+        )
 
-    # same ordering/length assumption; ETHDataset is deterministic
-    n = min(len(ds_a), len(ds_b))
-    if len(ds_a) != len(ds_b):
-        print(f"[viz][warn] ETH dataset length mismatch A={len(ds_a)} B={len(ds_b)}; using {n}")
-    loader_a = DataLoader(ds_a, batch_size=1, shuffle=False, num_workers=0, collate_fn=seq_collate_eth)
-    loader_b = DataLoader(ds_b, batch_size=1, shuffle=False, num_workers=0, collate_fn=seq_collate_eth)
+    ref_arm = arms[0]
+    ds_ref = datasets[ref_arm]
+    cfg_ref = cfgs[ref_arm]
+    n = min(len(ds) for ds in datasets.values())
+    if len({len(ds) for ds in datasets.values()}) > 1:
+        lengths = {a: len(ds) for a, ds in datasets.items()}
+        print(f"[viz][warn] ETH dataset length mismatch {lengths}; using {n}")
 
-    # bounds (same for A/B per scene in this sweep, but keep per arm)
+    eval_indices = plan_eval_indices(n, args)
+    if not eval_indices:
+        return [], {"scene": scene, "dataset": "eth_ucy", "num_windows_evaluated": 0, "arms": arms}
+
     def get_bounds(cfg):
         return float(cfg.fut_traj_min), float(cfg.fut_traj_max), float(cfg.past_traj_min), float(cfg.past_traj_max)
 
-    fmin_a, fmax_a, pmin_a, pmax_a = get_bounds(cfg_a)
-    fmin_b, fmax_b, pmin_b, pmax_b = get_bounds(cfg_b)
+    bounds = {a: get_bounds(cfgs[a]) for a in arms}
+
+    loaders = [
+        DataLoader(
+            Subset(datasets[a], eval_indices),
+            batch_size=int(args.eval_batch_size),
+            shuffle=False,
+            num_workers=0,
+            collate_fn=seq_collate_eth,
+        )
+        for a in arms
+    ]
 
     records: list[WindowRecord] = []
-    it_a = iter(loader_a)
-    it_b = iter(loader_b)
-
-    # prefetch scene homography/frame lazily by anchor frame
-    frame_cache: dict[int, tuple[np.ndarray, np.ndarray, tuple[int,int], Path]] = {}
+    frame_cache: dict[int, tuple[np.ndarray, np.ndarray, tuple[int, int], Path]] = {}
 
     with torch.inference_mode():
-        for wi in range(n):
-            try:
-                ba = next(it_a)
-                bb = next(it_b)
-            except StopIteration:
-                break
-            # move tensors
-            for b in (ba, bb):
+        for batch_tuple in zip(*loaders):
+            batches = {a: b for a, b in zip(arms, batch_tuple)}
+            ref_batch = batches[ref_arm]
+            batch_indices = [int(i) for i in ref_batch["index"].reshape(-1).tolist()]
+            for b in batches.values():
                 for k, v in list(b.items()):
                     if torch.is_tensor(v):
                         b[k] = v.to(device)
 
-            # run both models (FlowMatcher.sample; sampling_steps=10 set on cfg)
-            K = int(cfg_a.denoising_head_preds)
-            set_global_seed(args.seed + wi)
-            pred_a, *_ = den_a.sample(ba, num_trajs=K, return_all_states=False)
-            set_global_seed(args.seed + wi)
-            pred_b, *_ = den_b.sample(bb, num_trajs=K, return_all_states=False)
+            B = int(ref_batch["past_traj"].shape[0])
+            A = int(ref_batch["past_traj"].shape[1])
+            F = int(cfg_ref.future_frames)
+            K = int(cfg_ref.denoising_head_preds)
 
-            # shape normalization handled by module-level to_bkafd()
+            preds_u: dict[str, np.ndarray] = {}
+            for arm in arms:
+                fmin, fmax, _pmin, _pmax = bounds[arm]
+                set_global_seed(args.seed + batch_indices[0])
+                pred, *_ = denoisers[arm].sample(batches[arm], num_trajs=K, return_all_states=False)
+                pred = to_bkafd(pred, B, K, A, F, D=2)
+                pred = unnormalize_min_max(pred[..., :2], fmin, fmax, -1, 1)
+                preds_u[arm] = pred.detach().cpu().numpy()  # [B,K,A,F,2]
 
-            B = int(ba["past_traj"].shape[0])
-            A = int(ba["past_traj"].shape[1])
-            F = int(cfg_a.future_frames)
-            K = int(cfg_a.denoising_head_preds)
-            pred_a = to_bkafd(pred_a, B, K, A, F, D=2)
-            pred_b = to_bkafd(pred_b, B, K, A, F, D=2)
+            gt_orig = ref_batch["fut_traj_original_scale"][..., :2].cpu().numpy()  # [B,A,F,2]
+            obs_orig = ref_batch["past_traj_original_scale"][..., :2].cpu().numpy()  # [B,A,T,2]
 
-            # unnormalize predictions (meters/world delta-space as per model convention) and GT
-            gt_norm_a = ba["fut_traj"]  # [B,A,F,D]
-            gt_norm_b = bb["fut_traj"]
-            obs_norm_a = ba["past_traj"]
+            for bi, wi in enumerate(batch_indices):
+                obs_abs = obs_orig[bi]
+                gt_abs = gt_orig[bi]
+                per_arm_preds = {
+                    a: preds_u[a][bi].transpose(1, 0, 2, 3) for a in arms  # [A,K,F,2]
+                }
+                fallback = arms[0]
+                per_arm_metrics = {
+                    a: compute_window_metrics(per_arm_preds[a], gt_abs) for a in arms
+                }
 
-            pred_a_u = unnormalize_min_max(pred_a[..., :2], fmin_a, fmax_a, -1, 1)
-            pred_b_u = unnormalize_min_max(pred_b[..., :2], fmin_b, fmax_b, -1, 1)
-            gt_a_u = unnormalize_min_max(gt_norm_a[..., :2], fmin_a, fmax_a, -1, 1)
-            obs_a_u = unnormalize_min_max(obs_norm_a[..., :2], pmin_a, pmax_a, -1, 1)
-            # also unnormalize GT using B bounds for sanity check
-            gt_b_u = unnormalize_min_max(gt_norm_b[..., :2], fmin_b, fmax_b, -1, 1)
-            if not torch.allclose(gt_a_u, gt_b_u, atol=1e-4, rtol=1e-4):
-                print(f"[viz][warn] ETH GT mismatch A/B at window {wi} maxdiff={(gt_a_u-gt_b_u).abs().max().item():.6f}")
+                start_frame = int(ds_ref.frame_ids[wi]) if hasattr(ds_ref, "frame_ids") and len(ds_ref.frame_ids) > wi else 0
+                anchor = start_frame + max(0, int(cfg_ref.past_frames) - 1) * 10
+                if anchor not in frame_cache:
+                    frame_cache[anchor] = _get_eth_scene_frame_and_H(
+                        scene,
+                        Path(data_dir),
+                        anchor,
+                        video_dir=args.video_dir,
+                        homography_dir=args.homography_dir,
+                    )
+                bg_img, H, orig_res, vid_path = frame_cache[anchor]
 
-            # convert to absolute world coords using original scale anchors
-            # past/fut original scale are absolute positions in world coords
-            past_orig = ba["past_traj_original_scale"][..., :2].cpu().numpy()  # [B,A,T,2]
-            fut_orig = ba["fut_traj_original_scale"][..., :2].cpu().numpy()    # [B,A,F,2]
-            # predictions are in normalized relative? In ETH flowmatching setup, fut_traj is normalized relative velocities/positions depending pipeline.
-            # Use same reconstruction as trainer: pred are normalized in same space as fut_traj; unnormalize then add last observed abs if relative.
-            # We detect by comparing scale: if values look like deltas (small) vs abs. Safer: reconstruct using abs anchor from original.
-            obs_world = past_orig[0]
-            gt_world = fut_orig[0]
-            pred_a_np = pred_a_u[0].detach().cpu().numpy()  # [K,A,F,2]
-            pred_b_np = pred_b_u[0].detach().cpu().numpy()
-            # The model predicts normalized fut_traj (same target as training). fut_traj_original_scale is absolute future positions.
-            # So absolute prediction = unnormalize(pred) in same space as fut_traj_original? Need to mimic trainer inverse.
-            # Trainer compares pred_traj (unnormalized by dataset? actually pred in normalized space then unnormalized for metrics) against fut_traj_original_scale.
-            # In this codebase, predictions are sampled in normalized space and metrics unnormalize via cfg fut bounds then compare to fut_traj_original_scale? Wait: compute_batch_statistics expects both in same scale.
-            # We'll reconstruct absolute by: pred_abs = unnormalize_min_max(pred_norm, fmin,fmax,-1,1) BUT fut_traj_original_scale is already absolute meters; fut_traj normalized is minmax of original scale.
-            # Therefore pred_a_u is already absolute-meter-scale comparable to fut_orig.
-            pred_a_abs = pred_a_np.transpose(1,0,2,3)  # [A,K,F,2]
-            pred_b_abs = pred_b_np.transpose(1,0,2,3)
-            gt_abs = gt_world  # [A,F,2]
-            obs_abs = obs_world
+                obs_pix = _eth_world_to_pixel(obs_abs, scene, H, orig_res)
+                gt_pix = _eth_world_to_pixel(gt_abs, scene, H, orig_res)
+                per_arm_pix = {
+                    a: _eth_world_to_pixel(per_arm_preds[a], scene, H, orig_res) for a in arms
+                }
 
-            ma = compute_window_metrics(pred_a_abs, gt_abs)
-            mb = compute_window_metrics(pred_b_abs, gt_abs)
-
-            # background frame/H
-            start_frame = int(ds_a.frame_ids[wi]) if hasattr(ds_a, "frame_ids") and len(ds_a.frame_ids) > wi else 0
-            # representative anchor: last observed frame index in scene video terms
-            anchor = start_frame + max(0, int(cfg_a.past_frames) - 1) * 10
-            if anchor not in frame_cache:
-                frame_cache[anchor] = _get_eth_scene_frame_and_H(
-                    scene,
-                    Path(data_dir),
-                    anchor,
-                    video_dir=args.video_dir,
-                    homography_dir=args.homography_dir,
+                rec = WindowRecord(
+                    dataset="eth_ucy",
+                    scene=scene,
+                    window_index=wi,
+                    sample_key={
+                        "scene": scene,
+                        "window_index": wi,
+                        "start_frame": start_frame,
+                        "anchor_frame": anchor,
+                        "video": str(vid_path),
+                    },
+                    obs=obs_pix,
+                    gt=gt_pix,
+                    preds_a=per_arm_pix.get("A", per_arm_pix[fallback]),
+                    preds_b=per_arm_pix.get("B", per_arm_pix[fallback]),
+                    metrics_a=per_arm_metrics.get("A", per_arm_metrics[fallback]),
+                    metrics_b=per_arm_metrics.get("B", per_arm_metrics[fallback]),
+                    bg_image=bg_img,
+                    bg_extent=(0, bg_img.shape[1], bg_img.shape[0], 0),
+                    invert_y=True,
+                    coord_note="world->pixel via utils.eth_ucy_geometry.world_to_pixel; background native video frame",
+                    crop_size=int(getattr(cfg_ref, "CROP_SIZE", 96)),
                 )
-            bg_img, H, orig_res, vid_path = frame_cache[anchor]
+                records.append(rec)
 
-            # project to pixels
-            obs_pix = _eth_world_to_pixel(obs_abs, scene, H, orig_res)
-            gt_pix = _eth_world_to_pixel(gt_abs, scene, H, orig_res)
-            pred_a_pix = _eth_world_to_pixel(pred_a_abs, scene, H, orig_res)
-            pred_b_pix = _eth_world_to_pixel(pred_b_abs, scene, H, orig_res)
+            done = len(records)
+            if done % 25 == 0 or done == len(eval_indices):
+                print(f"[viz][eth:{scene}] evaluated {done}/{len(eval_indices)} selected windows")
 
-            rec = WindowRecord(
-                dataset="eth_ucy",
-                scene=scene,
-                window_index=wi,
-                sample_key={"scene": scene, "window_index": wi, "start_frame": start_frame, "anchor_frame": anchor, "video": str(vid_path)},
-                obs=obs_pix,
-                gt=gt_pix,
-                preds_a=pred_a_pix,
-                preds_b=pred_b_pix,
-                metrics_a=ma,
-                metrics_b=mb,
-                bg_image=bg_img,
-                bg_extent=(0, bg_img.shape[1], bg_img.shape[0], 0),
-                invert_y=True,
-                coord_note="world->pixel via utils.eth_ucy_geometry.world_to_pixel; background native video frame",
-            )
-            records.append(rec)
-
-            if (wi + 1) % 25 == 0:
-                print(f"[viz][eth:{scene}] evaluated {wi+1}/{n} windows")
-
-    # cleanup
-    del den_a, den_b, loader_a, loader_b, ds_a, ds_b
+    for arm in arms:
+        del denoisers[arm], datasets[arm]
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -975,17 +1461,20 @@ def evaluate_eth_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
     meta = {
         "scene": scene,
         "dataset": "eth_ucy",
-        "runs": {"arm_a": str(run_a), "arm_b": str(run_b)},
-        "checkpoints": {"arm_a": str(ckpt_a), "arm_b": str(ckpt_b)},
-        "configs": {"arm_a": str(cfgp_a), "arm_b": str(cfgp_b)},
+        "arms": arms,
+        "runs": {f"arm_{a.lower()}": str(runs[a]) for a in arms},
+        "checkpoints": {f"arm_{a.lower()}": str(ckpts[a]) for a in arms},
+        "configs": {f"arm_{a.lower()}": str(cfgps[a]) for a in arms},
+        "num_windows_total": n,
         "num_windows_evaluated": len(records),
+        "eval_window_indices": eval_indices,
     }
     return records, meta
 
 
 def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, Any]]:
     torch = _import_torch()
-    from torch.utils.data import DataLoader
+    from torch.utils.data import DataLoader, Subset
     from data.agent_crop_window import SDDAgentWindowDataset
     from data.dataloader_sdd_global import SDDGlobalDataset, collate_sdd_global
     from utils.norm_bounds import apply_bounds_to_cfg, load_norm_bounds_from_run
@@ -993,9 +1482,9 @@ def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
     from video_encoder.sdd_adapter import expand_sdd_root
 
     device = args.device
+    arms = _requested_arms(args)
     results_dir = Path(args.sdd_results_dir)
-    run_a = _find_stage3_run(results_dir, "sdd", scene, "A")
-    run_b = _find_stage3_run(results_dir, "sdd", scene, "B")
+    runs = {a: _find_stage3_run(results_dir, "sdd", scene, a) for a in arms}
 
     # build models/configs
     from models.backbone_eth_ucy import ETHMotionTransformer
@@ -1046,30 +1535,55 @@ def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
         denoiser.to(device).eval()
         return denoiser, cfg, ckpt, cfg_path
 
-    den_a, cfg_a, ckpt_a, cfgp_a = build(scene, "A", run_a)
-    den_b, cfg_b, ckpt_b, cfgp_b = build(scene, "B", run_b)
+    denoisers: dict[str, Any] = {}
+    cfgs: dict[str, Any] = {}
+    ckpts: dict[str, Path] = {}
+    cfgps: dict[str, Path] = {}
+    for arm in arms:
+        den, cfg, ckpt, cfgp = build(scene, arm, runs[arm])
+        denoisers[arm], cfgs[arm], ckpts[arm], cfgps[arm] = den, cfg, ckpt, cfgp
 
     if not args.sdd_root:
         raise ValueError("--sdd_root is required for real SDD visualization")
     sdd_root = expand_sdd_root(args.sdd_root)
 
-    # base datasets (A/B same trajectory windows; video features may differ by mode)
-    ds_a = SDDGlobalDataset(cfg_a, training=False, sdd_root=sdd_root, held_out_scene=scene, split="test",
-                            use_video=(cfg_a.VIDEO_MODE != "off"), video_features_root=args.video_features_root,
-                            video_mode=cfg_a.VIDEO_MODE)
-    ds_b = SDDGlobalDataset(cfg_b, training=False, sdd_root=sdd_root, held_out_scene=scene, split="test",
-                            use_video=(cfg_b.VIDEO_MODE != "off"), video_features_root=args.video_features_root,
-                            video_mode=cfg_b.VIDEO_MODE)
-    n = min(len(ds_a), len(ds_b))
-    if len(ds_a) != len(ds_b):
-        print(f"[viz][warn] SDD dataset length mismatch A={len(ds_a)} B={len(ds_b)}; using {n}")
+    datasets: dict[str, Any] = {}
+    for arm in arms:
+        datasets[arm] = SDDGlobalDataset(
+            cfgs[arm],
+            training=False,
+            sdd_root=sdd_root,
+            held_out_scene=scene,
+            split="test",
+            use_video=(cfgs[arm].VIDEO_MODE != "off"),
+            video_features_root=args.video_features_root,
+            video_mode=cfgs[arm].VIDEO_MODE,
+        )
 
-    # crop dataset aligned to ds_a windows
-    crop_ds = SDDAgentWindowDataset(sdd_root, ds_a.windows, crop_size=int(getattr(cfg_a, "CROP_SIZE", 96)),
-                                    obs_frames=8, padding=0, drop_lost=False, cache_dir=args.sdd_crop_cache)
+    ref_arm = arms[0]
+    ds_ref = datasets[ref_arm]
+    cfg_ref = cfgs[ref_arm]
+    n = min(len(ds) for ds in datasets.values())
+    if len({len(ds) for ds in datasets.values()}) > 1:
+        lengths = {a: len(ds) for a, ds in datasets.items()}
+        print(f"[viz][warn] SDD dataset length mismatch {lengths}; using {n}")
+
+    eval_indices = plan_eval_indices(n, args)
+    if not eval_indices:
+        return [], {"scene": scene, "dataset": "sdd", "num_windows_evaluated": 0, "arms": arms}
+
+    # crop dataset aligned to the reference arm's windows
+    crop_ds = SDDAgentWindowDataset(
+        sdd_root,
+        ds_ref.windows,
+        crop_size=int(getattr(cfg_ref, "CROP_SIZE", 96)),
+        obs_frames=8,
+        padding=0,
+        drop_lost=False,
+        cache_dir=args.sdd_crop_cache,
+    )
 
     def collate_with_crops(batch):
-        # batch of indices+items from our custom wrapper
         items = [b["item"] for b in batch]
         out = collate_sdd_global(items)
         crops = torch.stack([b["crops"] for b in batch], dim=0).unsqueeze(1)  # [B,1,T,C,H,W]
@@ -1089,98 +1603,128 @@ def evaluate_sdd_scene(scene: str, args) -> tuple[list[WindowRecord], dict[str, 
             c = torch.from_numpy(np.array(c, copy=True))
             return {"item": item, "crops": c, "valid": bool(valid), "idx": idx}
 
-    wrap_a = _Wrapper(ds_a, crop_ds)
-    wrap_b = _Wrapper(ds_b, crop_ds)
-    la = DataLoader(wrap_a, batch_size=1, shuffle=False, num_workers=0, collate_fn=collate_with_crops)
-    lb = DataLoader(wrap_b, batch_size=1, shuffle=False, num_workers=0, collate_fn=collate_with_crops)
+    loaders = [
+        DataLoader(
+            Subset(_Wrapper(datasets[a], crop_ds), eval_indices),
+            batch_size=int(args.eval_batch_size),
+            shuffle=False,
+            num_workers=0,
+            collate_fn=collate_with_crops,
+        )
+        for a in arms
+    ]
 
     def get_bounds(cfg):
         return float(cfg.fut_traj_min), float(cfg.fut_traj_max), float(cfg.past_traj_min), float(cfg.past_traj_max)
-    fmin_a, fmax_a, pmin_a, pmax_a = get_bounds(cfg_a)
-    fmin_b, fmax_b, pmin_b, pmax_b = get_bounds(cfg_b)
 
-    records = []
-    ita, itb = iter(la), iter(lb)
+    bounds = {a: get_bounds(cfgs[a]) for a in arms}
 
-    # find a background reference per scene/video
-    # SDD windows carry scene/video/anchor via ds_a.windows
+    records: list[WindowRecord] = []
+
     from PIL import Image
 
+    ref_cache: dict[tuple[str, str], np.ndarray | None] = {}
+
     def get_ref(scene_name, video_id):
+        key = (scene_name, video_id)
+        if key in ref_cache:
+            return ref_cache[key]
+        img = None
         for base in [sdd_root / "videos" / scene_name / video_id / "reference.jpg",
                      sdd_root / "annotations" / scene_name / video_id / "reference.jpg"]:
             if base.exists():
                 img = np.asarray(Image.open(base).convert("RGB"))
-                return img
-        # fallback: blank
-        return None
-
-    # iterate
-    with torch.inference_mode():
-        for wi in range(n):
-            try:
-                ba = next(ita); bb = next(itb)
-            except StopIteration:
                 break
-            for b in (ba, bb):
+        ref_cache[key] = img
+        return img
+
+    with torch.inference_mode():
+        for batch_tuple in zip(*loaders):
+            batches = {a: b for a, b in zip(arms, batch_tuple)}
+            ref_batch = batches[ref_arm]
+            batch_indices = [int(i) for i in ref_batch["index"].reshape(-1).tolist()]
+            for b in batches.values():
                 for k, v in list(b.items()):
                     if torch.is_tensor(v):
                         b[k] = v.to(device)
 
-            K = int(cfg_a.denoising_head_preds)
-            set_global_seed(args.seed + wi)
-            pred_a, *_ = den_a.sample(ba, num_trajs=K, return_all_states=False)
-            set_global_seed(args.seed + wi)
-            pred_b, *_ = den_b.sample(bb, num_trajs=K, return_all_states=False)
+            B = int(ref_batch["past_traj"].shape[0])
+            A = int(ref_batch["past_traj"].shape[1])
+            F = int(cfg_ref.future_frames)
+            K = int(cfg_ref.denoising_head_preds)
 
-            # shape normalization handled by module-level to_bkafd()
+            preds_u: dict[str, np.ndarray] = {}
+            for arm in arms:
+                fmin, fmax, _pmin, _pmax = bounds[arm]
+                set_global_seed(args.seed + batch_indices[0])
+                pred, *_ = denoisers[arm].sample(batches[arm], num_trajs=K, return_all_states=False)
+                pred = to_bkafd(pred, B, K, A, F, D=2)
+                pred = unnormalize_min_max(pred[..., :2], fmin, fmax, -1, 1)
+                preds_u[arm] = pred.detach().cpu().numpy()  # [B,K,A,F,2]
 
-            B = int(ba["past_traj"].shape[0]); A = int(ba["past_traj"].shape[1]); F = int(cfg_a.future_frames); K = int(cfg_a.denoising_head_preds)
-            pred_a = to_bkafd(pred_a, B, K, A, F, D=2)
-            pred_b = to_bkafd(pred_b, B, K, A, F, D=2)
+            gt_all = ref_batch["fut_traj_original_scale"][..., :2].cpu().numpy()  # [B,A,F,2]
+            obs_all = ref_batch["past_traj_original_scale"][..., :2].cpu().numpy()  # [B,A,T,2]
 
-            pred_a_u = unnormalize_min_max(pred_a[..., :2], fmin_a, fmax_a, -1, 1)[0].detach().cpu().numpy().transpose(1,0,2,3)
-            pred_b_u = unnormalize_min_max(pred_b[..., :2], fmin_b, fmax_b, -1, 1)[0].detach().cpu().numpy().transpose(1,0,2,3)
-            gt = ba["fut_traj_original_scale"][0, :, :, :2].detach().cpu().numpy()
-            obs = ba["past_traj_original_scale"][0, :, :, :2].detach().cpu().numpy()
-            # SDD original scale is pixel-space absolute coordinates
+            for bi, wi in enumerate(batch_indices):
+                gt = gt_all[bi]
+                obs = obs_all[bi]
+                per_arm_preds = {a: preds_u[a][bi].transpose(1, 0, 2, 3) for a in arms}
+                fallback = arms[0]
+                per_arm_metrics = {a: compute_window_metrics(per_arm_preds[a], gt) for a in arms}
 
-            ma = compute_window_metrics(pred_a_u, gt)
-            mb = compute_window_metrics(pred_b_u, gt)
+                video_id = str(ds_ref.windows.video_id(wi))
+                track_id = int(ds_ref.windows.track_id(wi))
+                anchor_frame = int(ds_ref.windows.anchor_frame(wi))
 
-            # meta
-            # ds_a.windows has fields scene_id/video_id/track_id/anchor_frame
-            try:
-                row = ds_a.windows.rows[wi]
-                video_id = row.get("video_id", row.get("video", "video0"))
-                if isinstance(video_id, bytes):
-                    video_id = video_id.decode("utf-8", errors="ignore")
-                track_id = int(row.get("track_id", row.get("agent_id", -1)))
-                anchor_frame = int(row.get("anchor_frame", row.get("frame", -1)))
-            except Exception:
-                video_id, track_id, anchor_frame = "video0", -1, -1
+                bg = get_ref(scene, video_id)
+                extent = (0, bg.shape[1], bg.shape[0], 0) if bg is not None else None
 
-            bg = get_ref(scene, str(video_id))
-            extent = (0, bg.shape[1], bg.shape[0], 0) if bg is not None else None
+                rec = WindowRecord(
+                    dataset="sdd",
+                    scene=scene,
+                    window_index=wi,
+                    sample_key={
+                        "scene": scene,
+                        "window_index": wi,
+                        "video_id": video_id,
+                        "track_id": track_id,
+                        "anchor_frame": anchor_frame,
+                    },
+                    obs=obs,
+                    gt=gt,
+                    preds_a=per_arm_preds.get("A", per_arm_preds[fallback]),
+                    preds_b=per_arm_preds.get("B", per_arm_preds[fallback]),
+                    metrics_a=per_arm_metrics.get("A", per_arm_metrics[fallback]),
+                    metrics_b=per_arm_metrics.get("B", per_arm_metrics[fallback]),
+                    bg_image=bg,
+                    bg_extent=extent,
+                    invert_y=True,
+                    coord_note="SDD native pixel coords; background reference.jpg",
+                    crop_size=int(getattr(cfg_ref, "CROP_SIZE", 96)),
+                )
+                records.append(rec)
 
-            rec = WindowRecord(
-                dataset="sdd", scene=scene, window_index=wi,
-                sample_key={"scene": scene, "window_index": wi, "video_id": str(video_id), "track_id": track_id, "anchor_frame": anchor_frame},
-                obs=obs, gt=gt, preds_a=pred_a_u, preds_b=pred_b_u,
-                metrics_a=ma, metrics_b=mb,
-                bg_image=bg, bg_extent=extent, invert_y=True,
-                coord_note="SDD native pixel coords; background reference.jpg")
-            records.append(rec)
-            if (wi + 1) % 25 == 0:
-                print(f"[viz][sdd:{scene}] evaluated {wi+1}/{n} windows")
+            done = len(records)
+            if done % 25 == 0 or done == len(eval_indices):
+                print(f"[viz][sdd:{scene}] evaluated {done}/{len(eval_indices)} selected windows")
 
-    del den_a, den_b, la, lb, ds_a, ds_b, crop_ds
+    for arm in arms:
+        del denoisers[arm], datasets[arm]
+    del crop_ds
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    meta = {"scene": scene, "dataset": "sdd", "runs": {"arm_a": str(run_a), "arm_b": str(run_b)},
-            "checkpoints": {"arm_a": str(ckpt_a), "arm_b": str(ckpt_b)},
-            "configs": {"arm_a": str(cfgp_a), "arm_b": str(cfgp_b)}, "num_windows_evaluated": len(records)}
+    meta = {
+        "scene": scene,
+        "dataset": "sdd",
+        "arms": arms,
+        "runs": {f"arm_{a.lower()}": str(runs[a]) for a in arms},
+        "checkpoints": {f"arm_{a.lower()}": str(ckpts[a]) for a in arms},
+        "configs": {f"arm_{a.lower()}": str(cfgps[a]) for a in arms},
+        "num_windows_total": n,
+        "num_windows_evaluated": len(records),
+        "eval_window_indices": eval_indices,
+    }
     return records, meta
 
 
@@ -1197,11 +1741,32 @@ def run_real(args) -> None:
     if args.dataset in ("sdd", "all"):
         datasets.append(("sdd", list(SDD_SCENES)))
 
-    manifest = {"mode": "real", "seed": args.seed, "num_samples": args.num_samples, "datasets": {}}
+    manifest = {
+        "mode": "real",
+        "seed": args.seed,
+        "num_samples": args.num_samples,
+        "selection": args.selection,
+        "arm": args.arm,
+        "rank_arm": args.rank_arm,
+        "max_eval_windows": args.max_eval_windows,
+        "eval_batch_size": args.eval_batch_size,
+        "datasets": {},
+    }
+    # Ranking requires the arm's metrics; fall back to the run arm when the
+    # requested rank arm was not evaluated.
+    rank_arm = args.rank_arm if args.arm in ("both", args.rank_arm) else args.arm
 
     for dataset, scenes in datasets:
         ds_out = ensure_dir(out_root / dataset)
-        metrics_payload = {"dataset": dataset, "mode": "real", "seed": args.seed, "scenes": {}}
+        metrics_payload = {
+            "dataset": dataset,
+            "mode": "real",
+            "seed": args.seed,
+            "selection": args.selection,
+            "arm": args.arm,
+            "rank_arm": rank_arm,
+            "scenes": {},
+        }
         flagship: dict[str, WindowRecord] = {}
         for scene in scenes:
             print(f"[viz] === {dataset} / {scene} ===")
@@ -1211,15 +1776,47 @@ def run_real(args) -> None:
                 records, meta = evaluate_sdd_scene(scene, args)
             if not records:
                 raise RuntimeError(f"No records evaluated for {dataset}/{scene}")
-            selected = choose_representative_windows(records, num_samples=args.num_samples)
-            fig_paths = render_scene_figure(scene, dataset, records, selected, ds_out)
+            selected = select_records(
+                records,
+                num_samples=args.num_samples,
+                selection=args.selection,
+                seed=args.seed,
+                rank_arm=rank_arm,
+                arms=tuple(meta.get("arms", _requested_arms(args))),
+            )
+            scene_out = ensure_dir(ds_out / scene)
+            render_selection(
+                scene,
+                dataset,
+                records,
+                selected,
+                scene_out,
+                selection=args.selection,
+                rank_arm=rank_arm,
+                display_arm=_display_arm(args),
+            )
+            scene_manifest = {
+                "dataset": dataset,
+                "scene": scene,
+                "mode": "real",
+                "selection": args.selection,
+                "rank_arm": rank_arm,
+                "display_arm": _display_arm(args),
+                "seed": args.seed,
+                "num_samples_requested": args.num_samples,
+                "num_windows_total": meta.get("num_windows_total"),
+                "num_windows_evaluated": meta.get("num_windows_evaluated"),
+                "eval_window_indices": meta.get("eval_window_indices", []),
+                "selected": selected,
+            }
+            save_json(scene_out / "selection_manifest.json", scene_manifest)
             flag_id = selected[0]["window_index"] if selected else records[0].window_index
             flagship[scene] = next(r for r in records if r.window_index == flag_id)
             metrics_payload["scenes"][scene] = {
                 **meta,
                 "selected_windows": selected,
                 "all_windows": [r.to_jsonable() for r in records],
-                "figure": fig_paths,
+                "selection_manifest": str(scene_out / "selection_manifest.json"),
                 "flagship_window_index": flag_id,
             }
             # free per-scene memory
@@ -1231,10 +1828,17 @@ def run_real(args) -> None:
                 pass
 
         save_json(ds_out / "metrics_per_sample.json", metrics_payload)
-        save_json(ds_out / "selected_windows.json", {s: metrics_payload["scenes"][s]["selected_windows"] for s in metrics_payload["scenes"]})
+        save_json(
+            ds_out / "selected_windows.json",
+            {s: metrics_payload["scenes"][s]["selected_windows"] for s in metrics_payload["scenes"]},
+        )
         master_name = f"master_{dataset}_comparison"
         master = render_master_figure(dataset, scenes, flagship, ds_out, master_name)
-        manifest["datasets"][dataset] = {"out_dir": str(ds_out), "master": master, "metrics": str(ds_out / "metrics_per_sample.json")}
+        manifest["datasets"][dataset] = {
+            "out_dir": str(ds_out),
+            "master": master,
+            "metrics": str(ds_out / "metrics_per_sample.json"),
+        }
 
     save_json(out_root / "manifest.json", manifest)
     print(json.dumps(manifest, indent=2))
@@ -1256,7 +1860,18 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     p.add_argument("--video_features_root", default="features/resnet18")
     p.add_argument("--out_dir", default="figures/stage3_trajectories")
-    p.add_argument("--num_samples", type=int, default=4)
+    p.add_argument("--num-samples", "--num_samples", dest="num_samples", type=int, default=10,
+                   help="Number of windows to render per scene (default 10).")
+    p.add_argument("--selection", choices=list(SELECTION_MODES), default="mixed",
+                   help="Window selection mode (default mixed).")
+    p.add_argument("--max-eval-windows", "--max_eval_windows", dest="max_eval_windows", type=int, default=256,
+                   help="Max candidate windows ranked for best/worst/mixed; 0 evaluates all (default 256).")
+    p.add_argument("--eval-batch-size", "--eval_batch_size", dest="eval_batch_size", type=int, default=32,
+                   help="Inference batch size for candidate rollouts (default 32).")
+    p.add_argument("--arm", choices=list(ARM_CHOICES), default="B",
+                   help="Which Arm(s) to run inference for (default B).")
+    p.add_argument("--rank-arm", "--rank_arm", dest="rank_arm", choices=["B", "A"], default="B",
+                   help="Arm whose metrics drive best/worst ranking and the figure caption (default B).")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda" if os.environ.get("CUDA_VISIBLE_DEVICES", "") != "" else "cpu")
     p.add_argument("--dry_run", action="store_true")
@@ -1270,7 +1885,7 @@ def main(argv: list[str] | None = None) -> None:
     out_dir = Path(args.out_dir)
     ensure_dir(out_dir)
     if args.dry_run:
-        run_dry_run(out_dir, num_samples=args.num_samples, seed=args.seed)
+        run_dry_run(out_dir, args)
         return
     # default device detection
     if args.device == "cpu":

@@ -1,5 +1,4 @@
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -15,8 +14,15 @@ from tools.visualize_stage3_trajectories import (  # noqa: E402
     make_synthetic_records,
     render_scene_figure,
     render_master_figure,
+    render_selection,
     save_json,
     to_bkafd,
+    select_records,
+    candidate_window_indices,
+    random_window_indices,
+    plan_eval_indices,
+    compute_crop_boxes,
+    build_argparser,
     _infer_agents_from_state,
     _apply_agents_to_cfg,
     _load_state_into_denoiser,
@@ -69,23 +75,146 @@ def test_render_scene_and_master(tmp_path: Path):
     assert Path(master["pdf"]).exists()
 
 
-def test_dry_run_cli(tmp_path: Path):
+def test_selection_modes_are_deterministic_and_respect_num_samples():
+    data = make_synthetic_records("sdd", ["bookstore"], n_windows=14, seed=7)
+    recs = data["bookstore"]
+    for mode in ("best", "worst", "random", "mixed"):
+        first = select_records(recs, num_samples=10, selection=mode, seed=123, rank_arm="B")
+        second = select_records(recs, num_samples=10, selection=mode, seed=123, rank_arm="B")
+        assert len(first) == 10, mode
+        assert [s["window_index"] for s in first] == [s["window_index"] for s in second]
+        assert len({s["window_index"] for s in first}) == 10
+
+    best_ade = [s["metrics_arm_b"]["ADE_min"] for s in select_records(recs, 6, "best", 0)]
+    worst_ade = [s["metrics_arm_b"]["ADE_min"] for s in select_records(recs, 6, "worst", 0)]
+    assert best_ade == sorted(best_ade)
+    assert worst_ade == sorted(worst_ade, reverse=True)
+
+
+def test_random_mode_fast_path_plans_only_selected_windows():
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(selection="random", num_samples=10, seed=42, max_eval_windows=256)
+    planned = plan_eval_indices(5000, args)
+    assert len(planned) == 10
+    assert planned == plan_eval_indices(5000, args)
+    assert planned == random_window_indices(5000, 10, 42)
+
+    ranked = SimpleNamespace(selection="best", num_samples=10, seed=42, max_eval_windows=20)
+    assert len(plan_eval_indices(5000, ranked)) == 20
+    assert candidate_window_indices(5000, 0, 42) == list(range(5000))
+    assert candidate_window_indices(5000, 9999, 42) == list(range(5000))
+
+
+def test_compute_crop_boxes():
+    centers = np.array([[10.0, 20.0], [30.0, 40.0]])
+    boxes = compute_crop_boxes(centers, 96)
+    assert boxes.shape == (2, 4)
+    np.testing.assert_allclose(boxes[0], [-38.0, -28.0, 58.0, 68.0])
+    np.testing.assert_allclose((boxes[:, 2] - boxes[:, 0]), [96.0, 96.0])
+
+
+def test_argparser_defaults_and_aliases():
+    parser = build_argparser()
+    a = parser.parse_args([])
+    assert a.num_samples == 10
+    assert a.selection == "mixed"
+    assert a.max_eval_windows == 256
+    assert a.eval_batch_size == 32
+    assert a.arm == "B"
+    assert a.rank_arm == "B"
+
+    b = parser.parse_args(["--num_samples", "3", "--max_eval_windows", "0", "--eval_batch_size", "8"])
+    assert (b.num_samples, b.max_eval_windows, b.eval_batch_size) == (3, 0, 8)
+
+    c = parser.parse_args(["--num-samples", "4", "--max-eval-windows", "12", "--eval-batch-size", "16"])
+    assert (c.num_samples, c.max_eval_windows, c.eval_batch_size) == (4, 12, 16)
+
+
+def test_render_selection_writes_dual_panel_samples(tmp_path: Path):
+    data = make_synthetic_records("eth_ucy", ["eth"], n_windows=6, seed=3)
+    recs = data["eth"]
+    selected = select_records(recs, num_samples=3, selection="best", seed=4)
+    out = tmp_path / "eth_ucy" / "eth"
+    paths = render_selection("eth", "eth_ucy", recs, selected, out, selection="best", rank_arm="B")
+    assert len(paths) == 3
+    for i in range(3):
+        assert (out / f"sample_{i:02d}.png").exists()
+        assert (out / f"sample_{i:02d}.pdf").exists()
+        assert selected[i]["images"]["png"].endswith(f"sample_{i:02d}.png")
+
+
+def _dry_args(**overrides):
+    from types import SimpleNamespace
+
+    defaults = dict(
+        dataset="eth_ucy",
+        num_samples=10,
+        selection="random",
+        seed=7,
+        rank_arm="B",
+        arm="B",
+        max_eval_windows=256,
+        eval_batch_size=32,
+    )
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def test_dry_run_cli(tmp_path: Path, monkeypatch):
+    import tools.visualize_stage3_trajectories as viz
+
+    monkeypatch.setattr(viz, "ETH_SCENES", ("eth",))
     out = tmp_path / "dry"
-    cmd = [sys.executable, "tools/visualize_stage3_trajectories.py", "--dry_run", "--out_dir", str(out), "--num_samples", "4", "--seed", "42"]
-    r = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + "\n" + r.stderr
-    assert (out / "eth_ucy" / "eth_stage3_AvsB.png").exists()
-    assert (out / "eth_ucy" / "eth_stage3_AvsB.pdf").exists()
-    assert (out / "sdd" / "bookstore_stage3_AvsB.png").exists()
+    # Exercise the full CLI/main path in-process on a single scene for speed.
+    viz.main(
+        [
+            "--dry_run",
+            "--dataset",
+            "eth_ucy",
+            "--out_dir",
+            str(out),
+            "--num_samples",
+            "3",
+            "--selection",
+            "best",
+            "--seed",
+            "42",
+        ]
+    )
+    scene_dir = out / "eth_ucy" / "eth"
+    for i in range(3):
+        assert (scene_dir / f"sample_{i:02d}.png").exists()
+        assert (scene_dir / f"sample_{i:02d}.pdf").exists()
     assert (out / "eth_ucy" / "metrics_per_sample.json").exists()
     assert (out / "eth_ucy" / "selected_windows.json").exists()
-    assert (out / "sdd" / "metrics_per_sample.json").exists()
     assert (out / "eth_ucy" / "master_eth_ucy_comparison.png").exists()
-    assert (out / "sdd" / "master_sdd_comparison.pdf").exists()
     manifest = json.loads((out / "dry_run_manifest.json").read_text())
     assert manifest["mode"] == "dry_run"
+    scene_manifest = json.loads((scene_dir / "selection_manifest.json").read_text())
+    assert scene_manifest["selection"] == "best"
+    assert len(scene_manifest["selected"]) == 3
+    assert scene_manifest["selected"][0]["selection_reason"] == "best_b"
     metrics = json.loads((out / "eth_ucy" / "metrics_per_sample.json").read_text())
-    assert metrics["scenes"]["eth"]["selected_windows"][0]["selection_reason"] == "b_improves_most"
+    assert metrics["scenes"]["eth"]["num_windows_evaluated"] == scene_manifest["num_windows_evaluated"]
+
+
+def test_dry_run_random_num_samples_10(tmp_path: Path, monkeypatch):
+    import tools.visualize_stage3_trajectories as viz
+
+    monkeypatch.setattr(viz, "SDD_SCENES", ("bookstore",))
+    out = tmp_path / "dry_random"
+    viz.run_dry_run(out, _dry_args(dataset="sdd", num_samples=10, selection="random", seed=7))
+    scene_dir = out / "sdd" / "bookstore"
+    for i in range(10):
+        assert (scene_dir / f"sample_{i:02d}.png").exists()
+    scene_manifest = json.loads((scene_dir / "selection_manifest.json").read_text())
+    assert len(scene_manifest["selected"]) == 10
+    assert {s["selection_reason"] for s in scene_manifest["selected"]} == {"random"}
+    assert scene_manifest["num_windows_evaluated"] == 10
+    # Same-seed determinism is checked against the pure planner.
+    expected = random_window_indices(scene_manifest["num_windows_total"], 10, 7)
+    assert [s["window_index"] for s in scene_manifest["selected"]] == expected
 
 
 def test_real_flowmatcher_sampling_interface():
