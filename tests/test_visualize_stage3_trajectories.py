@@ -3,30 +3,32 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from tools.visualize_stage3_trajectories import (  # noqa: E402
+    _apply_agents_to_cfg,
+    _get_eth_scene_frame_and_H,
+    _infer_agents_from_state,
+    _load_state_into_denoiser,
+    absolutize_future,
+    build_argparser,
+    candidate_window_indices,
+    choose_representative_windows,
+    compute_crop_boxes,
     compute_masd,
     compute_window_metrics,
-    choose_representative_windows,
     make_synthetic_records,
-    render_scene_figure,
+    plan_eval_indices,
+    random_window_indices,
     render_master_figure,
+    render_scene_figure,
     render_selection,
     save_json,
-    to_bkafd,
     select_records,
-    candidate_window_indices,
-    random_window_indices,
-    plan_eval_indices,
-    compute_crop_boxes,
-    build_argparser,
-    _infer_agents_from_state,
-    _apply_agents_to_cfg,
-    _load_state_into_denoiser,
-    _get_eth_scene_frame_and_H,
+    to_bkafd,
 )
 
 
@@ -70,7 +72,13 @@ def test_render_scene_and_master(tmp_path: Path):
     paths = render_scene_figure("eth", "eth_ucy", recs, sel, out)
     assert Path(paths["png"]).exists()
     assert Path(paths["pdf"]).exists()
-    master = render_master_figure("eth_ucy", ["eth"], { "eth": recs[sel[0]["window_index"]]}, out, "master_eth_ucy_comparison")
+    master = render_master_figure(
+        "eth_ucy",
+        ["eth"],
+        {"eth": recs[sel[0]["window_index"]]},
+        out,
+        "master_eth_ucy_comparison",
+    )
     assert Path(master["png"]).exists()
     assert Path(master["pdf"]).exists()
 
@@ -79,14 +87,22 @@ def test_selection_modes_are_deterministic_and_respect_num_samples():
     data = make_synthetic_records("sdd", ["bookstore"], n_windows=14, seed=7)
     recs = data["bookstore"]
     for mode in ("best", "worst", "random", "mixed"):
-        first = select_records(recs, num_samples=10, selection=mode, seed=123, rank_arm="B")
-        second = select_records(recs, num_samples=10, selection=mode, seed=123, rank_arm="B")
+        first = select_records(
+            recs, num_samples=10, selection=mode, seed=123, rank_arm="B"
+        )
+        second = select_records(
+            recs, num_samples=10, selection=mode, seed=123, rank_arm="B"
+        )
         assert len(first) == 10, mode
         assert [s["window_index"] for s in first] == [s["window_index"] for s in second]
         assert len({s["window_index"] for s in first}) == 10
 
-    best_ade = [s["metrics_arm_b"]["ADE_min"] for s in select_records(recs, 6, "best", 0)]
-    worst_ade = [s["metrics_arm_b"]["ADE_min"] for s in select_records(recs, 6, "worst", 0)]
+    best_ade = [
+        s["metrics_arm_b"]["ADE_min"] for s in select_records(recs, 6, "best", 0)
+    ]
+    worst_ade = [
+        s["metrics_arm_b"]["ADE_min"] for s in select_records(recs, 6, "worst", 0)
+    ]
     assert best_ade == sorted(best_ade)
     assert worst_ade == sorted(worst_ade, reverse=True)
 
@@ -94,13 +110,17 @@ def test_selection_modes_are_deterministic_and_respect_num_samples():
 def test_random_mode_fast_path_plans_only_selected_windows():
     from types import SimpleNamespace
 
-    args = SimpleNamespace(selection="random", num_samples=10, seed=42, max_eval_windows=256)
+    args = SimpleNamespace(
+        selection="random", num_samples=10, seed=42, max_eval_windows=256
+    )
     planned = plan_eval_indices(5000, args)
     assert len(planned) == 10
     assert planned == plan_eval_indices(5000, args)
     assert planned == random_window_indices(5000, 10, 42)
 
-    ranked = SimpleNamespace(selection="best", num_samples=10, seed=42, max_eval_windows=20)
+    ranked = SimpleNamespace(
+        selection="best", num_samples=10, seed=42, max_eval_windows=20
+    )
     assert len(plan_eval_indices(5000, ranked)) == 20
     assert candidate_window_indices(5000, 0, 42) == list(range(5000))
     assert candidate_window_indices(5000, 9999, 42) == list(range(5000))
@@ -124,10 +144,14 @@ def test_argparser_defaults_and_aliases():
     assert a.arm == "B"
     assert a.rank_arm == "B"
 
-    b = parser.parse_args(["--num_samples", "3", "--max_eval_windows", "0", "--eval_batch_size", "8"])
+    b = parser.parse_args(
+        ["--num_samples", "3", "--max_eval_windows", "0", "--eval_batch_size", "8"]
+    )
     assert (b.num_samples, b.max_eval_windows, b.eval_batch_size) == (3, 0, 8)
 
-    c = parser.parse_args(["--num-samples", "4", "--max-eval-windows", "12", "--eval-batch-size", "16"])
+    c = parser.parse_args(
+        ["--num-samples", "4", "--max-eval-windows", "12", "--eval-batch-size", "16"]
+    )
     assert (c.num_samples, c.max_eval_windows, c.eval_batch_size) == (4, 12, 16)
 
 
@@ -136,7 +160,9 @@ def test_render_selection_writes_dual_panel_samples(tmp_path: Path):
     recs = data["eth"]
     selected = select_records(recs, num_samples=3, selection="best", seed=4)
     out = tmp_path / "eth_ucy" / "eth"
-    paths = render_selection("eth", "eth_ucy", recs, selected, out, selection="best", rank_arm="B")
+    paths = render_selection(
+        "eth", "eth_ucy", recs, selected, out, selection="best", rank_arm="B"
+    )
     assert len(paths) == 3
     for i in range(3):
         assert (out / f"sample_{i:02d}.png").exists()
@@ -196,7 +222,10 @@ def test_dry_run_cli(tmp_path: Path, monkeypatch):
     assert len(scene_manifest["selected"]) == 3
     assert scene_manifest["selected"][0]["selection_reason"] == "best_b"
     metrics = json.loads((out / "eth_ucy" / "metrics_per_sample.json").read_text())
-    assert metrics["scenes"]["eth"]["num_windows_evaluated"] == scene_manifest["num_windows_evaluated"]
+    assert (
+        metrics["scenes"]["eth"]["num_windows_evaluated"]
+        == scene_manifest["num_windows_evaluated"]
+    )
 
 
 def test_dry_run_random_num_samples_10(tmp_path: Path, monkeypatch):
@@ -204,7 +233,9 @@ def test_dry_run_random_num_samples_10(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(viz, "SDD_SCENES", ("bookstore",))
     out = tmp_path / "dry_random"
-    viz.run_dry_run(out, _dry_args(dataset="sdd", num_samples=10, selection="random", seed=7))
+    viz.run_dry_run(
+        out, _dry_args(dataset="sdd", num_samples=10, selection="random", seed=7)
+    )
     scene_dir = out / "sdd" / "bookstore"
     for i in range(10):
         assert (scene_dir / f"sample_{i:02d}.png").exists()
@@ -217,9 +248,85 @@ def test_dry_run_random_num_samples_10(tmp_path: Path, monkeypatch):
     assert [s["window_index"] for s in scene_manifest["selected"]] == expected
 
 
+def test_absolutize_future_reconstructs_last_observed_anchor():
+    obs_abs = np.array([[[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]]])  # [1,3,2]
+    gt_rel = np.array([[[0.5, -0.5], [1.5, -1.0]]])  # [1,2,2]
+    preds_rel = np.array(
+        [[[[0.5, -0.5], [1.5, -1.0]], [[0.0, 0.0], [2.0, -1.0]]]]
+    )  # [1,2,2,2]
+
+    gt_abs, preds_abs = absolutize_future(obs_abs, gt_rel, preds_rel)
+
+    anchor = obs_abs[:, -1, :]
+    np.testing.assert_allclose(gt_abs[:, 0] - anchor, gt_rel[:, 0])
+    np.testing.assert_allclose(
+        preds_abs[:, :, 0] - anchor[:, None, :], preds_rel[:, :, 0]
+    )
+    np.testing.assert_allclose(gt_abs, gt_rel + anchor[:, None, :])
+    np.testing.assert_allclose(preds_abs, preds_rel + anchor[:, None, None, :])
+
+    # ADE/FDE are translation-invariant; reconstruction must not change them.
+    rel_metrics = compute_window_metrics(preds_rel, gt_rel)
+    abs_metrics = compute_window_metrics(preds_abs, gt_abs)
+    for key in ("ADE_min", "FDE_min", "MASD"):
+        assert abs_metrics[key] == pytest.approx(rel_metrics[key], abs=1e-9)
+
+
+def test_absolutize_future_multi_agent_per_agent_anchor():
+    obs_abs = np.array(
+        [
+            [[0.0, 0.0], [1.0, 1.0]],
+            [[10.0, -2.0], [12.0, -1.0]],
+        ]
+    )  # [2,2,2]
+    gt_rel = np.zeros((2, 3, 2))
+    preds_rel = np.ones((2, 4, 3, 2)) * np.array([2.0, -3.0])
+
+    gt_abs, preds_abs = absolutize_future(obs_abs, gt_rel, preds_rel)
+
+    np.testing.assert_allclose(gt_abs[0], np.full((3, 2), [1.0, 1.0]))
+    np.testing.assert_allclose(gt_abs[1], np.full((3, 2), [12.0, -1.0]))
+    np.testing.assert_allclose(preds_abs[0, :, 0], np.full((4, 2), [3.0, -2.0]))
+    np.testing.assert_allclose(preds_abs[1, :, -1], np.full((4, 2), [14.0, -4.0]))
+
+
+def test_eth_record_uses_absolute_future_not_relative():
+    # ETH/UCY world coords are meters (small range) while pixel-projected coords
+    # are in the frame; this checks the reconstruction anchors futures at the
+    # last observed position instead of leaving them near the world origin.
+    obs_abs = np.array([[[5.0, 5.0], [6.0, 5.5], [7.0, 6.0]]])  # [1,3,2]
+    gt_rel = np.array([[[0.2, 0.1], [0.4, 0.2], [0.6, 0.3]]])
+    preds_rel = gt_rel[:, None, :, :] + np.array(
+        [[[[0.0, 0.0], [0.05, -0.02], [0.1, -0.03]]]]
+    )
+
+    gt_abs, preds_abs = absolutize_future(obs_abs, gt_rel, preds_rel)
+
+    # Relative coords would stay near origin (~0.2-0.7); absolute must stay near anchor (~7,6).
+    assert np.linalg.norm(gt_rel[:, 0] - obs_abs[:, -1]) > 5.0
+    assert np.linalg.norm(gt_abs[:, 0] - obs_abs[:, -1]) < 0.25
+    assert np.linalg.norm(preds_abs[0, 0, 0] - obs_abs[0, -1]) < 0.25
+    # Future should be a continuation from the observed end.
+    np.testing.assert_allclose(gt_abs[:, 0], obs_abs[:, -1] + gt_rel[:, 0])
+
+
+def test_sdd_absolute_reconstruction_matches_pixels():
+    obs_abs = np.array([[[100.0, 200.0], [110.0, 210.0], [120.0, 220.0]]])
+    gt_rel = np.array([[[5.0, 2.0], [10.0, 4.0]]])
+    preds_rel = np.array([[[[5.0, 2.0], [10.0, 4.0]], [[6.0, 1.0], [12.0, 2.0]]]])
+
+    gt_abs, preds_abs = absolutize_future(obs_abs, gt_rel, preds_rel)
+
+    np.testing.assert_allclose(gt_abs[0, 0], [125.0, 222.0])
+    np.testing.assert_allclose(preds_abs[0, 1, 1], [132.0, 222.0])
+    # Still anchored at the last observed pixel, not the raw displacement.
+    assert np.all(np.abs(gt_abs - obs_abs[:, -1:, :]) < 50.0)
+
+
 def test_real_flowmatcher_sampling_interface():
     """Guard against regressing to trainer-only sampling method names."""
     import torch
+
     from models.flow_matching import FlowMatcher
 
     class _Logger:
@@ -284,7 +391,12 @@ def test_real_flowmatcher_sampling_interface():
     # without depending on a full backbone/model_predictions stack.
     def _fake_model_predictions(y_t, x, t, flag_print):
         from models.flow_matching import ModelPrediction
-        return ModelPrediction(pred_vel=torch.zeros_like(y_t), pred_data=torch.zeros_like(y_t), pred_score=None)
+
+        return ModelPrediction(
+            pred_vel=torch.zeros_like(y_t),
+            pred_data=torch.zeros_like(y_t),
+            pred_score=None,
+        )
 
     den.model_predictions = _fake_model_predictions
 
@@ -328,9 +440,15 @@ def test_infer_and_apply_agents_from_ckpt_state():
     assert n == 1
 
     # minimal cfg-like object
-    class _CE: pass
-    class _Model: pass
-    class _Cfg: pass
+    class _CE:
+        pass
+
+    class _Model:
+        pass
+
+    class _Cfg:
+        pass
+
     cfg = _Cfg()
     cfg.agents = 2
     cfg.MODEL = _Model()
@@ -374,7 +492,9 @@ def test_load_state_into_denoiser_accepts_single_agent_embeddings():
 def _write_min_agent_crop_cache(tmp_path, *, video_size=16, mtime_ns=None):
     import json
     import os
+
     import numpy as np
+
     from utils.agent_crops import (
         CACHE_CROPS,
         CACHE_KEYS,
@@ -438,7 +558,9 @@ def _write_min_agent_crop_cache(tmp_path, *, video_size=16, mtime_ns=None):
 def test_load_scene_cache_mtime_mismatch_opt_in(tmp_path):
     import json
     import os
+
     import pytest
+
     from utils.agent_crops import AgentCropCacheError, load_scene_cache
 
     ctx = _write_min_agent_crop_cache(tmp_path)
@@ -480,7 +602,9 @@ def test_load_scene_cache_mtime_mismatch_opt_in(tmp_path):
 def test_load_scene_cache_mtime_bypass_still_rejects_size_and_integrity(tmp_path):
     import json
     import os
+
     import pytest
+
     from utils.agent_crops import AgentCropCacheError, load_scene_cache
 
     # size mismatch should still fail even when mtime bypass is enabled
@@ -529,7 +653,9 @@ def test_load_scene_cache_mtime_bypass_still_rejects_size_and_integrity(tmp_path
 def test_load_scene_cache_code_hash_mismatch_opt_in(tmp_path):
     import json
     import os
+
     import pytest
+
     from utils.agent_crops import AgentCropCacheError, load_scene_cache
 
     ctx = _write_min_agent_crop_cache(tmp_path / "code_case")
