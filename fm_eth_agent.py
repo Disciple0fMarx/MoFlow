@@ -228,6 +228,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--eval_only", "--eval", dest="eval_only", action="store_true")
     p.add_argument("--eval_on_train", action="store_true")
     p.add_argument(
+        "--ignore-crop-video-mtime",
+        dest="ignore_crop_video_mtime",
+        action="store_true",
+        help=(
+            "Eval-only opt-in: bypass ETH/UCY agent-crop video mtime and "
+            "code-hash checks (size/homography/integrity remain strict)."
+        ),
+    )
+    p.add_argument(
         "--ckpt",
         default=None,
         type=str,
@@ -480,6 +489,8 @@ def build_data_loaders(cfg: Config, args: argparse.Namespace, data_dir: str):
         video_dir=args.video_dir,
         homography_dir=args.homography_dir,
         crop_cache_dir=getattr(args, "crop_cache_dir", None),
+        check_video_mtime=not getattr(args, "ignore_crop_video_mtime", False),
+        check_crop_code=not getattr(args, "ignore_crop_video_mtime", False),
     )
     train_dset = ETHDataset(training=True, **common)
     test_dset = ETHDataset(training=False, **common)

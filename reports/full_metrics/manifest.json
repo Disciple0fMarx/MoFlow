@@ -1,0 +1,1537 @@
+{
+  "schema_version": 1,
+  "generator": "tools/export_full_metrics.py export --from-existing",
+  "workspace_root": "/home/dhya/Repos/Studies/MoFlow",
+  "canonical_horizons": [
+    {
+      "idx": 1,
+      "csv_suffix": "1s",
+      "frames": 3,
+      "seconds": 1.2
+    },
+    {
+      "idx": 2,
+      "csv_suffix": "2s",
+      "frames": 6,
+      "seconds": 2.4
+    },
+    {
+      "idx": 3,
+      "csv_suffix": "3s",
+      "frames": 9,
+      "seconds": 3.6
+    },
+    {
+      "idx": 4,
+      "csv_suffix": "4s",
+      "frames": 12,
+      "seconds": 4.8
+    }
+  ],
+  "metrics": [
+    "ADE_min",
+    "FDE_min",
+    "ADE_avg",
+    "FDE_avg",
+    "JADE_min",
+    "JFDE_min",
+    "JADE_avg",
+    "JFDE_avg",
+    "A_var",
+    "F_var",
+    "MASD"
+  ],
+  "units": {
+    "eth_ucy": "meters",
+    "sdd": "pixels"
+  },
+  "unit_note": "unit is the dataset spatial unit (meters/pixels); variance metrics are numerically in the square of that unit.",
+  "inputs": [
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_agent_off_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "b9cdadb9e8d9c81e59b2a83e03bab6324a5419236c9e87ef75ecbf09f066cd61",
+      "bytes": 1476773
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_agent_off_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "ed1f12b5ed04f1b7b11c5a25cfb4c551a8bb056296079117b0a0e9859341f60b",
+      "bytes": 1404645
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_agent_off_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "09858a7c62e0f0855db6090f599e4d863065e54281b7e36e04265f122d0d9f0b",
+      "bytes": 726412
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "36ad534fd01302eee5cc08c016b9432b6f7bd6a855774b77324f47f4fa21f1e2",
+      "bytes": 1329419
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "071adb398f73444d450406a20e592a21236f31c845eb47edc56e85b7e190caac",
+      "bytes": 1053594
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "14242b66048dc3ea590cba99387f4de989068971cbec4d81656200cf4f4cb89a",
+      "bytes": 1476396
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "93fcb75edea1e927a4fdf35c65203ae00f94e25f3cb3e68f139ed91bf3158209",
+      "bytes": 1404817
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "7557179b206571513fa28a6388bb69f1787c3c8392f9b8609611738085d40972",
+      "bytes": 726478
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "39c77ae8cb6101ca7b5cb7d6901c4283e94f3885ec126a5e041d09c6491c1f38",
+      "bytes": 1329371
+    },
+    {
+      "path": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv",
+      "sha256": "2969d8dc1c39d7be3219b92513984d9c6550166a3e06c3b854fa8861bc40dc44",
+      "bytes": 1053588
+    },
+    {
+      "path": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv",
+      "sha256": "ca10e1d29e35f9e889398d4d156a946c31e380a14eca83c7c13c8c45d7beb581",
+      "bytes": 52982
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_bookstore_ccSDD_hobookstore_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "5a740e450990f321fa3a1749c8859c6aa64710506461765a0eb741d18b80cdbb",
+      "bytes": 195424
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_coupa_ccSDD_hocoupa_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "6d5694047f8e145817b5cac746acd6d4c30e60ca17063a8a3e419ba9f7c7bfce",
+      "bytes": 218248
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_deathCircle_ccSDD_hodeathCircle_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "94a429abca6d8d8a81499481098b1f06ad1816b344fac35e56dffd8ae891308a",
+      "bytes": 171709
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_gates_ccSDD_hogates_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "b90a6b18f72f3303e26183fb0158a5a2cfd2e5d5dbcb3bc462b647c5b7227b04",
+      "bytes": 218640
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_hyang_ccSDD_hohyang_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "bd38285237418302e60913e6209fe7c0ce57b167ae91411f3607b978dac5b3b2",
+      "bytes": 192699
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_little_ccSDD_holittle_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "8cd786697daac48ccdfcdbe9076e191a26df55a35c9afdd6baa8ae1d16ab5c2d",
+      "bytes": 216427
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_nexus_ccSDD_honexus_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "41b155dcf86cc7e5257b6243b6756b89c98ddc91ea833446dd749cb83cbf48da",
+      "bytes": 193313
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_agent_off_quad_ccSDD_hoquad_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "54bf67a534440e3f60d0b6af128f941e5e204059bc84edbaf71eaae623a9e882",
+      "bytes": 218005
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_bookstore_ccSDD_hobookstore_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "cfdc81c36518adf1c3b8744b60c4863f395678cb438b437c15c69158da1953c8",
+      "bytes": 193825
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_coupa_ccSDD_hocoupa_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "99560d18c0505f61f93e50fdfe7e57307e26c6b7d9027958e5d54a458fe762c4",
+      "bytes": 217879
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_deathCircle_ccSDD_hodeathCircle_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "5bd7bc08a8f650767cefa71b85f20953a5f4e1a4e8c9ca0e2134f334c4409ff4",
+      "bytes": 171767
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_gates_ccSDD_hogates_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "b5e6eef8a0e53483c262d5b32b5527111843690d61684dc3295adacff1e4f60d",
+      "bytes": 218215
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_hyang_ccSDD_hohyang_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "7fbbed48febbffc2fe6e078e02e777cf3223980e2f0b8de79c672cf26e34ca85",
+      "bytes": 192876
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_little_ccSDD_holittle_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "d74227c830c3dc92cad95bbb89b14a2b918b32f44d01b7e2a8a57ac9abf7fa8a",
+      "bytes": 218608
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_nexus_ccSDD_honexus_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "71c944b59e4ad1ef25d7137d84c533012aa0596c097853c577770e0d3786b943",
+      "bytes": 193056
+    },
+    {
+      "path": "results_sdd/cor_fm/stage3_sdd_trimodal_full_quad_ccSDD_hoquad_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv",
+      "sha256": "2ffd9927181c09afe9febe6f21c7cf92a65092bc5839601745829b1322822fdf",
+      "bytes": 217123
+    }
+  ],
+  "row_counts": {
+    "cells_total": 41,
+    "cells_required": 41,
+    "long_rows": 1804,
+    "required_long_rows": 1804,
+    "wide_scene_rows": 41,
+    "wide_scene_mean_rows": 7
+  },
+  "expected_cells": [
+    {
+      "key": "eth_ucy|eth|off|test",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "off",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|eth|global_static|test",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "global_static",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|eth|global_full|test",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "global_full",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|eth|arm_a_agent_only|val",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|eth|arm_a_agent_only|test",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|eth|arm_b_trimodal_full|val",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|eth|arm_b_trimodal_full|test",
+      "dataset": "eth_ucy",
+      "scene": "eth",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|hotel|off|test",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "off",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|hotel|global_static|test",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "global_static",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|hotel|global_full|test",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "global_full",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|hotel|arm_a_agent_only|val",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|hotel|arm_a_agent_only|test",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|hotel|arm_b_trimodal_full|val",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|hotel|arm_b_trimodal_full|test",
+      "dataset": "eth_ucy",
+      "scene": "hotel",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|univ|off|test",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "off",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|univ|global_static|test",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "global_static",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|univ|global_full|test",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "global_full",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|univ|arm_a_agent_only|val",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|univ|arm_a_agent_only|test",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|univ|arm_b_trimodal_full|val",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|univ|arm_b_trimodal_full|test",
+      "dataset": "eth_ucy",
+      "scene": "univ",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|zara1|off|test",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "off",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara1|global_static|test",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "global_static",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara1|global_full|test",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "global_full",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara1|arm_a_agent_only|val",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara1|arm_a_agent_only|test",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|zara1|arm_b_trimodal_full|val",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara1|arm_b_trimodal_full|test",
+      "dataset": "eth_ucy",
+      "scene": "zara1",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|zara2|off|test",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "off",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara2|global_static|test",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "global_static",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara2|global_full|test",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "global_full",
+      "split": "test",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara2|arm_a_agent_only|val",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara2|arm_a_agent_only|test",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "eth_ucy|zara2|arm_b_trimodal_full|val",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "eth_ucy|zara2|arm_b_trimodal_full|test",
+      "dataset": "eth_ucy",
+      "scene": "zara2",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|bookstore|off|test",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|bookstore|global_static|test",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|bookstore|global_full|test",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|bookstore|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|bookstore|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|bookstore|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|bookstore|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "bookstore",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|coupa|off|test",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|coupa|global_static|test",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|coupa|global_full|test",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|coupa|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|coupa|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|coupa|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|coupa|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "coupa",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|deathCircle|off|test",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|deathCircle|global_static|test",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|deathCircle|global_full|test",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|deathCircle|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|deathCircle|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|deathCircle|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|deathCircle|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "deathCircle",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|gates|off|test",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|gates|global_static|test",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|gates|global_full|test",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|gates|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|gates|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|gates|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|gates|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "gates",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|hyang|off|test",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|hyang|global_static|test",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|hyang|global_full|test",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|hyang|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|hyang|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|hyang|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|hyang|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "hyang",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|little|off|test",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|little|global_static|test",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|little|global_full|test",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|little|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|little|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|little|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|little|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "little",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|nexus|off|test",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|nexus|global_static|test",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|nexus|global_full|test",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|nexus|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|nexus|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|nexus|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|nexus|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "nexus",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|quad|off|test",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "off",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|quad|global_static|test",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "global_static",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|quad|global_full|test",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "global_full",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|quad|arm_a_agent_only|val",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "arm_a_agent_only",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|quad|arm_a_agent_only|test",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "arm_a_agent_only",
+      "split": "test",
+      "required": false
+    },
+    {
+      "key": "sdd|quad|arm_b_trimodal_full|val",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "arm_b_trimodal_full",
+      "split": "val",
+      "required": true
+    },
+    {
+      "key": "sdd|quad|arm_b_trimodal_full|test",
+      "dataset": "sdd",
+      "scene": "quad",
+      "regime": "arm_b_trimodal_full",
+      "split": "test",
+      "required": false
+    }
+  ],
+  "completeness_matrix": {
+    "eth_ucy": {
+      "eth": {
+        "off": {
+          "test": "Complete"
+        },
+        "global_static": {
+          "test": "Complete"
+        },
+        "global_full": {
+          "test": "Complete"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "hotel": {
+        "off": {
+          "test": "Complete"
+        },
+        "global_static": {
+          "test": "Complete"
+        },
+        "global_full": {
+          "test": "Complete"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "univ": {
+        "off": {
+          "test": "Complete"
+        },
+        "global_static": {
+          "test": "Complete"
+        },
+        "global_full": {
+          "test": "Complete"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "zara1": {
+        "off": {
+          "test": "Complete"
+        },
+        "global_static": {
+          "test": "Complete"
+        },
+        "global_full": {
+          "test": "Complete"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "zara2": {
+        "off": {
+          "test": "Complete"
+        },
+        "global_static": {
+          "test": "Complete"
+        },
+        "global_full": {
+          "test": "Complete"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      }
+    },
+    "sdd": {
+      "bookstore": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "coupa": {
+        "off": {
+          "test": "Partial"
+        },
+        "global_static": {
+          "test": "Partial"
+        },
+        "global_full": {
+          "test": "Partial"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "deathCircle": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "gates": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "hyang": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "little": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "nexus": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      },
+      "quad": {
+        "off": {
+          "test": "Missing or remote"
+        },
+        "global_static": {
+          "test": "Missing or remote"
+        },
+        "global_full": {
+          "test": "Missing or remote"
+        },
+        "arm_a_agent_only": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        },
+        "arm_b_trimodal_full": {
+          "val": "Complete",
+          "test": "Missing or remote"
+        }
+      }
+    }
+  },
+  "cells": {
+    "eth_ucy|eth|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_agent_off_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmoff_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_agent_off_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmoff_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1839,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_agent_off_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv#row=1770,partial=0"
+    },
+    "eth_ucy|eth|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmfull_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmfull_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1839,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_eth_cc_div0.1_dm0.25_ETH_hoeth_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv#row=1770,partial=0"
+    },
+    "eth_ucy|eth|global_full|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/eth_full.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/eth_full_norm_bounds.json",
+      "n_agents": 147,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|eth|global_static|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/eth_static.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/eth_static_norm_bounds.json",
+      "n_agents": 147,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|eth|off|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/eth_off.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/eth_off_norm_bounds.json",
+      "n_agents": 147,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|hotel|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_agent_off_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmoff_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_agent_off_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmoff_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1748,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_agent_off_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv#row=1680,partial=0"
+    },
+    "eth_ucy|hotel|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmfull_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmfull_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1748,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_hotel_cc_div0.1_dm0.25_ETH_hohotel_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv#row=1680,partial=0"
+    },
+    "eth_ucy|hotel|global_full|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/hotel_full.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/hotel_full_norm_bounds.json",
+      "n_agents": 1053,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|hotel|global_static|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/hotel_static.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/hotel_static_norm_bounds.json",
+      "n_agents": 1053,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|hotel|off|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/hotel_off.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/hotel_off_norm_bounds.json",
+      "n_agents": 1053,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|univ|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_agent_off_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmoff_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_agent_off_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmoff_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 891,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_agent_off_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv#row=870,partial=0"
+    },
+    "eth_ucy|univ|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmfull_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmfull_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 891,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_univ_cc_div0.1_dm0.25_ETH_houniv_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv#row=870,partial=0"
+    },
+    "eth_ucy|univ|global_full|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/univ_full.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/univ_full_norm_bounds.json",
+      "n_agents": 9630,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|univ|global_static|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/univ_static.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/univ_static_norm_bounds.json",
+      "n_agents": 9630,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|univ|off|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/univ_off.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/univ_off_norm_bounds.json",
+      "n_agents": 9630,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|zara1|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmoff_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmoff_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1645,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv#row=1590,partial=0"
+    },
+    "eth_ucy|zara1|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmfull_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmfull_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1645,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara1_cc_div0.1_dm0.25_ETH_hozara1_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv#row=1590,partial=0"
+    },
+    "eth_ucy|zara1|global_full|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/zara1_full.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/zara1_full_norm_bounds.json",
+      "n_agents": 2090,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|zara1|global_static|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/zara1_static.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/zara1_static_norm_bounds.json",
+      "n_agents": 2090,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|zara1|off|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/zara1_off.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/zara1_off_norm_bounds.json",
+      "n_agents": 2090,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|zara2|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmoff_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmoff_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1292,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_agent_off_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmoff_C96_BS32_EP150/log/eval_val_metrics.csv#row=1260,partial=0"
+    },
+    "eth_ucy|zara2|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmfull_C96_BS32_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmfull_C96_BS32_EP150/norm_bounds.json",
+      "n_agents": 1292,
+      "source": "results_eth_ucy/cor_fm/stage3_eth_trimodal_full_zara2_cc_div0.1_dm0.25_ETH_hozara2_agent_vmfull_C96_BS32_EP150/log/eval_val_metrics.csv#row=1260,partial=0"
+    },
+    "eth_ucy|zara2|global_full|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/zara2_full.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/zara2_full_norm_bounds.json",
+      "n_agents": 5616,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|zara2|global_static|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/zara2_static.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/zara2_static_norm_bounds.json",
+      "n_agents": 5616,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "eth_ucy|zara2|off|test": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_eth_ucy/loso_5x5/checkpoints/zara2_off.pt",
+      "norm_bounds": "results_eth_ucy/loso_5x5/checkpoints/zara2_off_norm_bounds.json",
+      "n_agents": 5616,
+      "source": "results_eth_ucy/loso_5x5/test_metrics/test_metrics_tidy.csv"
+    },
+    "sdd|bookstore|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_bookstore_ccSDD_hobookstore_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_bookstore_ccSDD_hobookstore_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 865,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_bookstore_ccSDD_hobookstore_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=240,partial=0"
+    },
+    "sdd|bookstore|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_bookstore_ccSDD_hobookstore_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_bookstore_ccSDD_hobookstore_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 865,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_bookstore_ccSDD_hobookstore_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=240,partial=0"
+    },
+    "sdd|coupa|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_coupa_ccSDD_hocoupa_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_coupa_ccSDD_hocoupa_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 987,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_coupa_ccSDD_hocoupa_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|coupa|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_coupa_ccSDD_hocoupa_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_coupa_ccSDD_hocoupa_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 987,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_coupa_ccSDD_hocoupa_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|deathCircle|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_deathCircle_ccSDD_hodeathCircle_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_deathCircle_ccSDD_hodeathCircle_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 746,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_deathCircle_ccSDD_hodeathCircle_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=210,partial=0"
+    },
+    "sdd|deathCircle|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_deathCircle_ccSDD_hodeathCircle_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_deathCircle_ccSDD_hodeathCircle_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 746,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_deathCircle_ccSDD_hodeathCircle_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=210,partial=0"
+    },
+    "sdd|gates|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_gates_ccSDD_hogates_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_gates_ccSDD_hogates_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 904,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_gates_ccSDD_hogates_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|gates|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_gates_ccSDD_hogates_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_gates_ccSDD_hogates_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 904,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_gates_ccSDD_hogates_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|hyang|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_hyang_ccSDD_hohyang_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_hyang_ccSDD_hohyang_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 831,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_hyang_ccSDD_hohyang_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=240,partial=0"
+    },
+    "sdd|hyang|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_hyang_ccSDD_hohyang_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_hyang_ccSDD_hohyang_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 831,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_hyang_ccSDD_hohyang_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=240,partial=0"
+    },
+    "sdd|little|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_little_ccSDD_holittle_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_little_ccSDD_holittle_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 964,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_little_ccSDD_holittle_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|little|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_little_ccSDD_holittle_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_little_ccSDD_holittle_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 964,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_little_ccSDD_holittle_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|nexus|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_nexus_ccSDD_honexus_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_nexus_ccSDD_honexus_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 884,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_nexus_ccSDD_honexus_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=240,partial=0"
+    },
+    "sdd|nexus|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_nexus_ccSDD_honexus_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_nexus_ccSDD_honexus_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 884,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_nexus_ccSDD_honexus_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=240,partial=0"
+    },
+    "sdd|quad|arm_a_agent_only|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_agent_off_quad_ccSDD_hoquad_agent_vmoff_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_agent_off_quad_ccSDD_hoquad_agent_vmoff_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 1024,
+      "source": "results_sdd/cor_fm/stage3_sdd_agent_off_quad_ccSDD_hoquad_agent_vmoff_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    },
+    "sdd|quad|arm_b_trimodal_full|val": {
+      "status": "Complete",
+      "required": true,
+      "checkpoint": "results_sdd/cor_fm/stage3_sdd_trimodal_full_quad_ccSDD_hoquad_agent_vmfull_C96_BS128_EP150/models/checkpoint_best.pt",
+      "norm_bounds": "results_sdd/cor_fm/stage3_sdd_trimodal_full_quad_ccSDD_hoquad_agent_vmfull_C96_BS128_EP150/norm_bounds.json",
+      "n_agents": 1024,
+      "source": "results_sdd/cor_fm/stage3_sdd_trimodal_full_quad_ccSDD_hoquad_agent_vmfull_C96_BS128_EP150/log/eval_val_metrics.csv#row=270,partial=0"
+    }
+  },
+  "validation_checks": {
+    "all_required_cells_complete": {
+      "pass": true,
+      "details": 0
+    },
+    "all_metric_values_finite": {
+      "pass": true,
+      "details": 41
+    },
+    "trainer_final_rows_valid": {
+      "pass": true,
+      "details": 26
+    },
+    "no_failed_batches": {
+      "pass": true,
+      "details": 26
+    },
+    "horizon_mapping_verified": {
+      "pass": true,
+      "details": "1s->3f/1.2s; 4s->12f/4.8s"
+    },
+    "metric_names_exact": {
+      "pass": true,
+      "details": 11
+    },
+    "checkpoint_sidecars_present": {
+      "pass": true,
+      "details": 41
+    }
+  }
+}
