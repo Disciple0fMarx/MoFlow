@@ -200,3 +200,103 @@ def test_cli_exposes_required_subcommands():
     assert eval_args.dataset == "all"
     assert eval_args.dry_run is True
     assert eval_args.ignore_crop_video_mtime is True
+
+
+def _write_fake_stage3_test_eval_csv(
+    run_dir: Path, *, dataset: str, scene: str
+) -> Path:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "models").mkdir(parents=True, exist_ok=True)
+    (run_dir / "models" / "checkpoint_best.pt").write_bytes(b"ckpt")
+    (run_dir / "norm_bounds.json").write_text("{}", encoding="utf-8")
+    eval_csv = run_dir / "log" / "eval_test_metrics.csv"
+    eval_csv.parent.mkdir(parents=True, exist_ok=True)
+    row = {
+        "dataset": dataset,
+        "held_out_scene": scene,
+        "status": "test",
+        "num_trajs": "10",
+        "failed_batches": "0",
+        "partial": "0",
+    }
+    for metric_index, metric in enumerate(METRICS):
+        for horizon in HORIZONS:
+            row[f"{metric}_{horizon.csv_suffix}"] = str(
+                (1.0 + 0.01 * metric_index + 0.001 * horizon.idx) * 10
+            )
+    with eval_csv.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=_trainer_header())
+        writer.writeheader()
+        # partial row then final row (same accumulated totals) mirrors trainer.
+        writer.writerow({**row, "partial": "1"})
+        writer.writerow(row)
+    return eval_csv
+
+
+def test_execute_eval_plan_finds_nested_cor_fm_eval_csv(tmp_path: Path, monkeypatch):
+    from tools.export_full_metrics import execute_eval_plan
+
+    out_eval_dir = tmp_path / "reports" / "stage3_eval"
+    jobs = build_eval_plan(REPO, "sdd", out_eval_dir=out_eval_dir)
+    job = next(j for j in jobs if j.scene == "bookstore" and j.arm == "agent_off")
+
+    nested_run_dir = (
+        out_eval_dir
+        / "cor_fm"
+        / "stage3_sdd_agent_off_bookstore_ccSDD_hobookstore_agent_vmoff_C96_BS128_EP150"
+    )
+
+    def fake_run(command, cwd, check):
+        assert list(command) == list(job.command)
+        assert Path(cwd) == REPO
+        assert check is True
+        _write_fake_stage3_test_eval_csv(
+            nested_run_dir, dataset=job.dataset, scene=job.scene
+        )
+        return object()
+
+    monkeypatch.setattr("tools.export_full_metrics.subprocess.run", fake_run)
+
+    results = execute_eval_plan(
+        [job], out_eval_dir=out_eval_dir, dry_run=False, workspace_root=REPO
+    )
+
+    assert results == [
+        {
+            "eval_id": job.eval_id,
+            "status": "complete",
+            "eval_csv": str(nested_run_dir / "log" / "eval_test_metrics.csv"),
+            "n_agents": 10,
+        }
+    ]
+    assert (nested_run_dir / "log" / "eval_test_metrics.csv").is_file()
+
+
+def test_export_from_existing_discovers_nested_stage3_eval_test_csv(tmp_path: Path):
+    nested_run_dir = (
+        tmp_path
+        / "reports"
+        / "stage3_eval"
+        / "cor_fm"
+        / "stage3_sdd_agent_off_bookstore_ccSDD_hobookstore_agent_vmoff_C96_BS128_EP150"
+    )
+    _write_fake_stage3_test_eval_csv(nested_run_dir, dataset="sdd", scene="bookstore")
+
+    bundle = build_export_bundle(
+        REPO,
+        out_dir=tmp_path / "out",
+        extra_eval_roots=[tmp_path / "reports" / "stage3_eval"],
+    )
+
+    key = "sdd|bookstore|arm_a_agent_only|test"
+    assert key in bundle["records"]
+    record = bundle["records"][key]
+    assert record.split == "test"
+    assert record.n_agents == 10
+    assert record.source.endswith("eval_test_metrics.csv#row=2,partial=0")
+    assert (
+        bundle["manifest"]["completeness_matrix"]["sdd"]["bookstore"][
+            "arm_a_agent_only"
+        ]["test"]
+        == "Complete"
+    )

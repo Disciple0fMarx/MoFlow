@@ -857,13 +857,21 @@ def build_export_bundle(
         extra_root = Path(extra_root).resolve()
         if not extra_root.is_dir():
             continue
-        for eval_path in sorted(extra_root.rglob("eval_test_metrics.csv")):
-            try:
-                run = stage3_run_from_dir(eval_path.parent.parent)
-            except ValueError:
-                continue
-            key = f"{run.dataset}|{run.scene}|{run.regime}"
-            scanned_eval_files.append((eval_path, key, run))
+        seen_eval_paths: set[Path] = set()
+        for pattern in ("**/log/eval_test_metrics.csv", "**/eval_test_metrics.csv"):
+            for eval_path in sorted(extra_root.glob(pattern)):
+                if not eval_path.is_file():
+                    continue
+                resolved = eval_path.resolve()
+                if resolved in seen_eval_paths:
+                    continue
+                seen_eval_paths.add(resolved)
+                try:
+                    run = stage3_run_from_dir(eval_path.parent.parent)
+                except ValueError:
+                    continue
+                key = f"{run.dataset}|{run.scene}|{run.regime}"
+                scanned_eval_files.append((eval_path, key, run))
 
     for eval_path, stage3_key, run in scanned_eval_files:
         split = "test" if eval_path.name == "eval_test_metrics.csv" else "val"
@@ -1337,12 +1345,91 @@ def _write_eval_config(job: EvalJob, out_eval_dir: Path) -> None:
 
 
 def _find_eval_output(job: EvalJob, out_eval_dir: Path) -> Path | None:
-    matches = [
-        path
-        for path in out_eval_dir.rglob("eval_test_metrics.csv")
-        if job.eval_id in path.parent.name
-    ]
-    return sorted(matches)[-1] if matches else None
+    """Find the eval CSV produced by an eval-stage3-test job.
+
+    ``Trainer._flush_eval_csv`` writes ``log/eval_<status>_metrics.csv`` inside a
+    run directory created by ``Config.create_dirs()``. Depending on how the
+    wrapper/config set ``results_root_dir`` and the tag, that run dir may be
+    nested (e.g. ``<out_eval_dir>/cor_fm/<run>/log/eval_test_metrics.csv``) and
+    may be named after the original Stage-3 run rather than the wrapper's
+    ``eval_id``. Search recursively and rank plausible matches.
+    """
+    out_eval_dir = Path(out_eval_dir)
+    if not out_eval_dir.is_dir():
+        return None
+
+    def _run_dir_name(path: Path) -> str:
+        return (
+            path.parent.parent.name if path.parent.name == "log" else path.parent.name
+        )
+
+    def _is_job_match(path: Path) -> bool:
+        text = path.as_posix()
+        run_name = _run_dir_name(path).lower()
+        if job.eval_id in text:
+            return True
+        if job.run.path.name and job.run.path.name in text:
+            return True
+        return (
+            job.scene.lower() in run_name
+            and job.arm.lower() in run_name
+            and (
+                f"vm{job.mode.lower()}" in run_name
+                or f"_{job.mode.lower()}_" in run_name
+            )
+        )
+
+    def _score(path: Path) -> tuple[int, int, float]:
+        text = path.as_posix()
+        run_name = _run_dir_name(path)
+        score = 0
+        if job.eval_id in text:
+            score += 100
+        if job.run.path.name and job.run.path.name in text:
+            score += 80
+        if job.scene.lower() in run_name.lower():
+            score += 10
+        if job.arm.lower() in run_name.lower():
+            score += 10
+        if f"vm{job.mode.lower()}" in run_name.lower():
+            score += 10
+        if path.name == "eval_test_metrics.csv":
+            score += 40
+        elif path.name.startswith("eval_") and path.name.endswith("_metrics.csv"):
+            score += 5
+        in_log_dir = 1 if path.parent.name == "log" else 0
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (score, in_log_dir, mtime)
+
+    matches: list[Path] = []
+    seen: set[Path] = set()
+    for pattern in ("**/log/eval_test_metrics.csv", "**/eval_test_metrics.csv"):
+        for path in out_eval_dir.glob(pattern):
+            resolved = path.resolve()
+            if not path.is_file() or resolved in seen:
+                continue
+            seen.add(resolved)
+            if _is_job_match(path):
+                matches.append(path)
+
+    # Fallback: accept a newly written eval_*_metrics.csv only when it clearly
+    # belongs to this job's run directory.
+    if not matches:
+        for path in out_eval_dir.rglob("eval_*_metrics.csv"):
+            resolved = path.resolve()
+            if not path.is_file() or resolved in seen:
+                continue
+            seen.add(resolved)
+            if _is_job_match(path):
+                matches.append(path)
+
+    if not matches:
+        return None
+    matches.sort(key=_score)
+    return matches[-1]
 
 
 def execute_eval_plan(
