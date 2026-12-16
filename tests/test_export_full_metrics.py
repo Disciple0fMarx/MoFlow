@@ -300,3 +300,53 @@ def test_export_from_existing_discovers_nested_stage3_eval_test_csv(tmp_path: Pa
         ]["test"]
         == "Complete"
     )
+
+
+def test_eval_stage3_test_eth_data_dir_override_replaces_data_root(tmp_path: Path):
+    jobs = build_eval_plan(
+        REPO,
+        "eth_ucy",
+        out_eval_dir=tmp_path / "eval_eth",
+        eth_data_dir="/custom/eth/path",
+    )
+    assert len(jobs) == 10
+    command = list(jobs[0].command)
+    assert command.count("--data_root") == 1
+    assert command[command.index("--data_root") + 1] == "/custom/eth/path"
+    assert "--data_dir" not in command
+    assert "--data-root" not in command
+    assert "/home/efrei_stage/Desktop/tu-clausthal/datasets/" not in command
+
+
+def test_eval_stage3_test_sdd_data_dir_override_replaces_sdd_root(tmp_path: Path):
+    jobs = build_eval_plan(
+        REPO,
+        "sdd",
+        out_eval_dir=tmp_path / "eval_sdd",
+        sdd_data_dir="/custom/sdd/path",
+    )
+    assert len(jobs) == 16
+    command = list(jobs[0].command)
+    assert command.count("--sdd_root") == 1
+    assert command[command.index("--sdd_root") + 1] == "/custom/sdd/path"
+    assert "--sdd-root" not in command
+    assert "--sdd_data_dir" not in command
+    assert "/home/efrei_stage/Desktop/Datasets/SDD" not in command
+
+
+def test_cli_accepts_data_dir_aliases():
+    parser = build_argparser()
+    args = parser.parse_args(
+        [
+            "eval-stage3-test",
+            "--dataset",
+            "all",
+            "--dry-run",
+            "--data-root",
+            "/tmp/eth",
+            "--sdd-root",
+            "/tmp/sdd",
+        ]
+    )
+    assert args.eth_data_dir == "/tmp/eth"
+    assert args.sdd_data_dir == "/tmp/sdd"

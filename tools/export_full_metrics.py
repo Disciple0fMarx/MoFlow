@@ -1088,6 +1088,34 @@ def _append_flag(command: list[str], flag: str, value: Any) -> None:
         command.extend([flag, str(value)])
 
 
+def _set_command_flag(
+    command: Sequence[str], flags: Sequence[str], value: str | Path
+) -> tuple[str, ...]:
+    """Replace the first matching flag value or append the canonical flag."""
+    cmd = list(command)
+    flag_set = set(flags)
+    for index, token in enumerate(cmd[:-1]):
+        if token in flag_set:
+            cmd[index + 1] = str(value)
+            # Remove any duplicate occurrences of the same flag family.
+            cleaned: list[str] = []
+            i = 0
+            replaced = False
+            while i < len(cmd):
+                token_i = cmd[i]
+                if token_i in flag_set and i + 1 < len(cmd):
+                    if not replaced:
+                        cleaned.extend([flags[0], str(value)])
+                        replaced = True
+                    i += 2
+                    continue
+                cleaned.append(token_i)
+                i += 1
+            return tuple(cleaned)
+    cmd.extend([flags[0], str(value)])
+    return tuple(cmd)
+
+
 def _build_eval_command(
     job: Stage3Run,
     *,
@@ -1097,6 +1125,8 @@ def _build_eval_command(
     eval_id: str,
     checkpoint: Path,
     ignore_crop_video_mtime: bool,
+    eth_data_dir: str | Path | None = None,
+    sdd_data_dir: str | Path | None = None,
 ) -> tuple[str, ...]:
     config = job.config
     ctx = config.get("MODEL", {}).get("CONTEXT_ENCODER", {})
@@ -1231,6 +1261,18 @@ def _build_eval_command(
             command.append("--drop_lost")
 
     command.extend(["--ckpt", str(checkpoint)])
+    if job.dataset == "eth_ucy" and eth_data_dir:
+        command = list(
+            _set_command_flag(
+                command, ("--data_root", "--data_dir", "--data-root"), eth_data_dir
+            )
+        )
+    if job.dataset == "sdd" and sdd_data_dir:
+        command = list(
+            _set_command_flag(
+                command, ("--sdd_root", "--sdd-root", "--sdd_data_dir"), sdd_data_dir
+            )
+        )
     return tuple(command)
 
 
@@ -1241,6 +1283,8 @@ def build_eval_plan(
     out_eval_dir: Path | None = None,
     ignore_crop_video_mtime: bool = False,
     python: str | None = None,
+    eth_data_dir: str | Path | None = None,
+    sdd_data_dir: str | Path | None = None,
 ) -> list[EvalJob]:
     """Build non-destructive evaluation-only jobs without writing files."""
     workspace_root = Path(workspace_root).resolve()
@@ -1284,6 +1328,8 @@ def build_eval_plan(
                 eval_id=eval_id,
                 checkpoint=checkpoint,
                 ignore_crop_video_mtime=ignore_crop_video_mtime,
+                eth_data_dir=eth_data_dir,
+                sdd_data_dir=sdd_data_dir,
             )
             jobs.append(
                 EvalJob(
@@ -1304,7 +1350,21 @@ def build_eval_plan(
     return jobs
 
 
-def _write_eval_config(job: EvalJob, out_eval_dir: Path) -> None:
+def _command_flag_value(command: Sequence[str], flags: Sequence[str]) -> str | None:
+    flag_set = set(flags)
+    for index, token in enumerate(command[:-1]):
+        if token in flag_set:
+            return str(command[index + 1])
+    return None
+
+
+def _write_eval_config(
+    job: EvalJob,
+    out_eval_dir: Path,
+    *,
+    eth_data_dir: str | Path | None = None,
+    sdd_data_dir: str | Path | None = None,
+) -> None:
     config = yaml.safe_load(job.source_config.read_text(encoding="utf-8")) or {}
     config["results_root_dir"] = str(out_eval_dir)
     config["denoising_head_preds"] = 20
@@ -1336,6 +1396,21 @@ def _write_eval_config(job: EvalJob, out_eval_dir: Path) -> None:
     ctx["USE_TRI_MODAL_FUSION"] = True
     ctx["USE_CAUSAL_TEMPORAL_FUSION"] = True
     ctx["AGENT_CROP_SIZE"] = [96, 96]
+
+    eth_dir = eth_data_dir or _command_flag_value(
+        job.command, ("--data_root", "--data_dir", "--data-root")
+    )
+    sdd_dir = sdd_data_dir or _command_flag_value(
+        job.command, ("--sdd_root", "--sdd-root", "--sdd_data_dir")
+    )
+    if job.dataset == "eth_ucy" and eth_dir:
+        config["DATA_DIR"] = str(eth_dir)
+        config["data_dir"] = str(eth_dir)
+        config["data_root"] = str(eth_dir)
+    if job.dataset == "sdd" and sdd_dir:
+        config["data_dir"] = str(sdd_dir)
+        config["data_root"] = str(sdd_dir)
+        ctx["SDD_ROOT"] = str(sdd_dir)
 
     job.eval_config.parent.mkdir(parents=True, exist_ok=True)
     job.eval_config.write_text(
@@ -1438,6 +1513,8 @@ def execute_eval_plan(
     out_eval_dir: Path,
     dry_run: bool,
     workspace_root: Path,
+    eth_data_dir: str | Path | None = None,
+    sdd_data_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Print or execute evaluation-only jobs, redirecting all outputs."""
     out_eval_dir = Path(out_eval_dir).resolve()
@@ -1463,7 +1540,12 @@ def execute_eval_plan(
                 {"eval_id": job.eval_id, "status": "skipped", "eval_csv": str(existing)}
             )
             continue
-        _write_eval_config(job, out_eval_dir)
+        _write_eval_config(
+            job,
+            out_eval_dir,
+            eth_data_dir=eth_data_dir,
+            sdd_data_dir=sdd_data_dir,
+        )
         print(f"[eval] {job.eval_id}: checkpoint={job.checkpoint}")
         subprocess.run(job.command, cwd=workspace_root, check=True)
         eval_csv = _find_eval_output(job, out_eval_dir)
@@ -1528,6 +1610,24 @@ def build_argparser() -> argparse.ArgumentParser:
         action="store_true",
         help="Opt-in bypass for ETH/UCY crop mtime/code-hash checks",
     )
+    runner.add_argument(
+        "--eth-data-dir",
+        "--eth_data_dir",
+        "--data-root",
+        "--data_root",
+        dest="eth_data_dir",
+        default=None,
+        help="Override ETH/UCY dataset root for planned/executed ETH jobs.",
+    )
+    runner.add_argument(
+        "--sdd-data-dir",
+        "--sdd_data_dir",
+        "--sdd-root",
+        "--sdd_root",
+        dest="sdd_data_dir",
+        default=None,
+        help="Override SDD dataset root for planned/executed SDD jobs.",
+    )
     runner.add_argument("--out-eval-dir", type=Path, default=None)
     runner.add_argument("--workspace-root", type=Path, default=REPO_ROOT)
     return parser
@@ -1565,12 +1665,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.dataset,
             out_eval_dir=out_eval_dir,
             ignore_crop_video_mtime=args.ignore_crop_video_mtime,
+            eth_data_dir=args.eth_data_dir,
+            sdd_data_dir=args.sdd_data_dir,
         )
         results = execute_eval_plan(
             jobs,
             out_eval_dir=out_eval_dir,
             dry_run=args.dry_run,
             workspace_root=workspace_root,
+            eth_data_dir=args.eth_data_dir,
+            sdd_data_dir=args.sdd_data_dir,
         )
         print(f"jobs={len(results)} dataset={args.dataset} out_eval_dir={out_eval_dir}")
         return 0
