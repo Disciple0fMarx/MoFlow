@@ -28,6 +28,7 @@ CANARY_CFG="${CANARY_CFG:-cfg/eth_ucy/cor_fm_canary_v2.yml}"
 HISTORY_ROOT="${HISTORY_ROOT:-results_eth_ucy/cor_fm}"
 DRY_RUN="${DRY_RUN:-0}"
 EVAL_ONLY="${EVAL_ONLY:-0}"
+CROP_CACHE_BYPASS="${CROP_CACHE_BYPASS:-1}"
 
 cd "$REPO_ROOT"
 mkdir -p results_canary_v2
@@ -50,6 +51,9 @@ common_flags=(
   --num_workers 2
   --prefetch_factor 2
 )
+if [[ "$CROP_CACHE_BYPASS" == "1" ]]; then
+  common_flags+=(--ignore-crop-video-mtime)
+fi
 
 run_cmd() {
   echo "---------------------------------------------------------------------"
