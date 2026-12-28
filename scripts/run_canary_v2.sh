@@ -82,11 +82,11 @@ run_cell() {
   # Resolve the exact generated run dir (Config appends an auto tag to exp_name).
   # Training creates it; when EVAL_ONLY=1 it must already exist.
   if [[ "$EVAL_ONLY" == "1" || "$DRY_RUN" == "1" ]]; then
-    local matches=( results_canary_v2/cor_fm/${exp_name}_* )
+    local matches=( results_canary_v2/cor_fm_canary_v2/${exp_name}_* )
     if [[ "${#matches[@]}" -eq 1 && -d "${matches[0]}" ]]; then
       run_dir="${matches[0]}"
     else
-      run_dir="<results_canary_v2/cor_fm/${exp_name}_*>"
+      run_dir="<results_canary_v2/cor_fm_canary_v2/${exp_name}_*>"
     fi
     ckpt="${run_dir}/models/checkpoint_best.pt"
   fi
@@ -104,7 +104,7 @@ run_cell() {
       --global_video_mode "$video_mode"
 
     if [[ "$DRY_RUN" != "1" ]]; then
-      local matches=( results_canary_v2/cor_fm/${exp_name}_* )
+      local matches=( results_canary_v2/cor_fm_canary_v2/${exp_name}_* )
       if [[ "${#matches[@]}" -ne 1 || ! -d "${matches[0]}" ]]; then
         echo "[canary_v2] ERROR: expected exactly one run dir for ${exp_name}, found ${#matches[@]}" >&2
         return 4
