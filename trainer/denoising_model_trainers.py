@@ -1,5 +1,6 @@
 import copy
 import csv
+import json
 import math
 import os
 import pickle
@@ -79,6 +80,195 @@ def build_val_loader_from_train(cfg, train_loader, val_fraction=0.1, seed=0):
         pin_memory=train_loader.pin_memory,
     )
     return val_loader
+
+
+def _window_split_metadata(ds, n: int):
+    """Return ``(scenes, ped_ids, start_frames)`` for window-level embargoing.
+
+    ETHDataset's ``original`` (raw TU-Clausthal) layout exposes these arrays in
+    exact sample order; datasets without them cannot be embargoed and raise a
+    clear error instead of silently leaking near-duplicate windows.
+    """
+    frame_ids = getattr(ds, "frame_ids", None)
+    ped_ids = getattr(ds, "ped_ids", None)
+    scenes = getattr(ds, "scene_by_sample", None)
+    if scenes is None:
+        scenes = getattr(ds, "scenes", None)
+    if frame_ids is None or ped_ids is None or scenes is None:
+        raise ValueError(
+            "Temporal embargo requires dataset attributes 'frame_ids', "
+            "'ped_ids' and 'scene_by_sample' (ETHDataset 'original' layout)."
+        )
+    frame_ids = np.asarray(frame_ids, dtype=np.int64)
+    ped_ids = np.asarray(ped_ids, dtype=np.int64)
+    scenes = np.asarray(scenes, dtype=object)
+    if any(len(a) != n for a in (frame_ids, ped_ids, scenes)):
+        raise ValueError(
+            "Temporal embargo metadata length mismatch: "
+            f"n={n}, frame_ids={len(frame_ids)}, ped_ids={len(ped_ids)}, "
+            f"scenes={len(scenes)}"
+        )
+    return scenes, ped_ids, frame_ids
+
+
+def build_embargoed_split(
+    cfg,
+    train_loader,
+    val_fraction=0.1,
+    seed=0,
+    embargo_frames=190,
+    scope="ped",
+    mode="random",
+    block_index=5,
+    logger=None,
+):
+    """Opt-in leakage-free train/val split with a temporal embargo.
+
+    Two ways to choose the validation windows (neither is active unless
+    ``VAL_TEMPORAL_EMBARGO_FRAMES > 0``):
+
+    * ``mode='random'`` — exact same ``random_split`` indices as
+      :func:`build_val_loader_from_train` (legacy parity on the val side), with
+      ``scope='ped'`` dropping every candidate training window whose start frame
+      is within ``±embargo_frames`` raw frames of any val window of the same
+      ``(scene, ped_id)``.  Because a pedestrian's track spans many consecutive
+      windows, this removes ~85% of the training set on ETH/UCY.
+    * ``mode='block'`` — holds out a deterministic contiguous frame block per
+      scene (``1/val_fraction`` equal chunks of sorted unique start frames;
+      ``block_index`` selects the chunk), then drops every remaining training
+      window within ``±embargo_frames`` raw frames of any val window in the same
+      ``scene`` (``scope='scene'`` recommended).  All pedestrians in the held-out
+      frame range leave train together, so ~64% of training windows remain while
+      still guaranteeing zero shared-frame or nearby-window overlap.
+
+    With ``embargo_frames=190`` on the 10-frame-grid ETH/UCY windows (20-frame
+    length), no training window can share frames with, or even sit near, a
+    validation trajectory.  This removes the 100% 19/20-frame shifted-window
+    overlap that made legacy val ADE an interpolation metric.  The option is OFF
+    by default (``VAL_TEMPORAL_EMBARGO_FRAMES=0``) so historical runs remain
+    bit-for-bit reproducible.
+
+    Returns ``(train_loader, val_loader)`` with the template loader's
+    batching/collate/worker settings preserved.
+    """
+    from torch.utils.data import DataLoader, Subset, random_split
+
+    if scope not in ("ped", "scene"):
+        raise ValueError(f"Unknown embargo scope {scope!r}; expected 'ped' or 'scene'")
+    if mode not in ("random", "block"):
+        raise ValueError(f"Unknown val split mode {mode!r}; expected 'random' or 'block'")
+    embargo_frames = int(embargo_frames)
+    if embargo_frames < 0:
+        raise ValueError(f"embargo_frames must be >= 0, got {embargo_frames}")
+    if val_fraction <= 0 or val_fraction >= 1:
+        raise ValueError(f"val_fraction must be in (0, 1), got {val_fraction}")
+
+    ds = train_loader.dataset
+    n = len(ds)
+    scenes, peds, starts = _window_split_metadata(ds, n)
+
+    if mode == "random":
+        n_val = max(1, int(round(n * val_fraction)))
+        if n_val >= n:
+            raise ValueError(
+                f"val_fraction={val_fraction} would hold out every train window "
+                f"({n_val}/{n}); reduce it."
+            )
+        generator = torch.Generator().manual_seed(seed)
+        train_sub, val_sub = random_split(ds, [n - n_val, n_val], generator=generator)
+        val_idx = np.asarray(val_sub.indices, dtype=np.int64)
+        cand_idx = np.asarray(train_sub.indices, dtype=np.int64)
+    else:
+        k_chunks = max(2, int(round(1.0 / val_fraction)))
+        bi = max(0, min(k_chunks - 1, int(block_index)))
+        val_mask = np.zeros(n, dtype=bool)
+        for scene in np.unique(scenes):
+            s_idx = np.flatnonzero(scenes == scene)
+            if s_idx.size == 0:
+                continue
+            chunks = np.array_split(np.unique(starts[s_idx]), k_chunks)
+            held = chunks[bi]
+            val_mask[s_idx[np.isin(starts[s_idx], held)]] = True
+        if not val_mask.any() or val_mask.all():
+            raise ValueError(
+                f"Block split (block_index={bi}, k={k_chunks}) produced an "
+                f"empty or complete validation set; adjust val_fraction."
+            )
+        val_idx = np.flatnonzero(val_mask).astype(np.int64)
+        cand_idx = np.flatnonzero(~val_mask).astype(np.int64)
+
+    key = (
+        np.array([f"{s}::{p}" for s, p in zip(scenes, peds)], dtype=object)
+        if scope == "ped"
+        else np.asarray(scenes, dtype=object)
+    )
+    embargoed = np.zeros(n, dtype=bool)
+    for group in np.unique(key):
+        group_mask = key == group
+        v_starts = np.sort(starts[val_idx[group_mask[val_idx]]])
+        if v_starts.size == 0:
+            continue
+        t_pos = np.flatnonzero(group_mask[cand_idx])
+        if t_pos.size == 0:
+            continue
+        t_starts = starts[cand_idx[t_pos]]
+        right = np.searchsorted(v_starts, t_starts)
+        dist = np.full(t_pos.size, np.inf)
+        left_ok = right > 0
+        dist[left_ok] = np.abs(t_starts[left_ok] - v_starts[right[left_ok] - 1])
+        right_ok = right < v_starts.size
+        dist[right_ok] = np.minimum(
+            dist[right_ok], np.abs(t_starts[right_ok] - v_starts[right[right_ok]])
+        )
+        embargoed[cand_idx[t_pos[dist <= embargo_frames]]] = True
+
+    n_dropped = int(embargoed[cand_idx].sum())
+    keep_idx = cand_idx[~embargoed[cand_idx]].tolist()
+    if not keep_idx:
+        raise ValueError("Temporal embargo removed every training window.")
+
+    def _clone_loader(indices, shuffle):
+        kwargs = dict(
+            batch_size=train_loader.batch_size,
+            shuffle=shuffle,
+            num_workers=train_loader.num_workers,
+            collate_fn=train_loader.collate_fn,
+            pin_memory=train_loader.pin_memory,
+            drop_last=train_loader.drop_last,
+        )
+        if train_loader.num_workers > 0:
+            kwargs["persistent_workers"] = train_loader.persistent_workers
+            kwargs["prefetch_factor"] = train_loader.prefetch_factor
+        return DataLoader(Subset(ds, indices), **kwargs)
+
+    train_out = _clone_loader(keep_idx, shuffle=True)
+    val_out = _clone_loader(val_idx.tolist(), shuffle=False)
+    diagnostics = {
+        "val_split_mode": str(mode),
+        "val_block_index": int(block_index),
+        "val_fraction": float(val_fraction),
+        "val_seed": int(seed),
+        "embargo_frames": int(embargo_frames),
+        "embargo_scope": str(scope),
+        "num_total_windows": int(n),
+        "num_val_windows": int(len(val_idx)),
+        "num_train_candidates": int(len(cand_idx)),
+        "num_embargoed_train_windows": n_dropped,
+        "num_effective_train_windows": int(len(keep_idx)),
+    }
+    cfg.VAL_SPLIT_DIAGNOSTICS = diagnostics
+    msg = "[val-split] temporal embargo ON: " + json.dumps(diagnostics, sort_keys=True)
+    if logger is not None:
+        logger.info(msg)
+    else:
+        print(msg)
+    cfg_dir = getattr(cfg, "cfg_dir", None)
+    if cfg_dir:
+        Path(cfg_dir).mkdir(parents=True, exist_ok=True)
+        (Path(cfg_dir) / "val_split_diagnostics.json").write_text(
+            json.dumps(diagnostics, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    return train_out, val_out
 
 
 def cycle(dl):
@@ -190,16 +380,39 @@ class Trainer(object):
         self.denoiser = denoiser
         self.train_loader = train_loader
         self.test_loader = test_loader
-        self.val_loader = (
-            build_val_loader_from_train(
+        embargo_frames = int(cfg.get("VAL_TEMPORAL_EMBARGO_FRAMES", 0) or 0)
+        if embargo_frames > 0 and val_loader is None:
+            train_loader, self.val_loader = build_embargoed_split(
                 cfg,
                 train_loader,
                 val_fraction=cfg.get("VAL_FRACTION", 0.1),
                 seed=cfg.get("VAL_SEED", 0),
+                embargo_frames=embargo_frames,
+                scope=cfg.get("VAL_EMBARGO_SCOPE", "ped"),
+                mode=cfg.get("VAL_SPLIT_MODE", "random"),
+                block_index=cfg.get("VAL_BLOCK_INDEX", 5),
+                logger=logger,
             )
-            if val_loader is None
-            else val_loader
-        )
+        else:
+            if embargo_frames > 0 and logger is not None:
+                logger.warning(
+                    "VAL_TEMPORAL_EMBARGO_FRAMES=%d ignored because an explicit "
+                    "val_loader was supplied.",
+                    embargo_frames,
+                )
+            self.val_loader = (
+                build_val_loader_from_train(
+                    cfg,
+                    train_loader,
+                    val_fraction=cfg.get("VAL_FRACTION", 0.1),
+                    seed=cfg.get("VAL_SEED", 0),
+                )
+                if val_loader is None
+                else val_loader
+            )
+        # Keep self.train_loader in sync with the (possibly embargoed) loader so
+        # build_scheduler() and train_num_steps use the effective epoch length.
+        self.train_loader = train_loader
         self.tb_log = tb_log
         self.logger = logger
 

@@ -178,6 +178,37 @@ def parse_args() -> argparse.Namespace:
         help="Override OPTIMIZATION.DIVERSITY_MARGIN (default: 0.25).",
     )
 
+    # ---- Validation split (opt-in temporal embargo) ------------------------
+    p.add_argument(
+        "--val_embargo_frames",
+        "--val_temporal_embargo",
+        dest="val_embargo_frames",
+        default=None,
+        type=int,
+        help="Override VAL_TEMPORAL_EMBARGO_FRAMES: drop train windows within "
+        "±N raw frames of any val window of the same scene/pedestrian "
+        "(0 = legacy overlap-preserving split).",
+    )
+    p.add_argument(
+        "--val_embargo_scope",
+        default=None,
+        choices=["ped", "scene"],
+        help="Override VAL_EMBARGO_SCOPE ('ped' or 'scene').",
+    )
+    p.add_argument(
+        "--val_split_mode",
+        default=None,
+        choices=["random", "block"],
+        help="Override VAL_SPLIT_MODE ('random' = legacy val indices + embargo, "
+        "'block' = contiguous per-scene held-out frame blocks + embargo).",
+    )
+    p.add_argument(
+        "--val_block_index",
+        default=None,
+        type=int,
+        help="Override VAL_BLOCK_INDEX (contiguous chunk index for 'block' mode).",
+    )
+
     # ---- Training / optimization -------------------------------------------
     p.add_argument("--epochs", default=None, type=int)
     p.add_argument("--batch_size", default=None, type=int)
@@ -387,6 +418,40 @@ def build_cfg(args: argparse.Namespace) -> tuple[Config, str]:
     cfg.DIVERSITY_WEIGHT = float(cfg.OPTIMIZATION.LOSS_WEIGHTS.get("div", 0.0))
     cfg.DIVERSITY_MARGIN = float(cfg.OPTIMIZATION.get("DIVERSITY_MARGIN", 0.0))
 
+    # ---- Validation split --------------------------------------------------
+    if args.val_embargo_frames is not None:
+        cfg.VAL_TEMPORAL_EMBARGO_FRAMES = int(args.val_embargo_frames)
+    elif cfg.get("VAL_TEMPORAL_EMBARGO_FRAMES", None) is None:
+        cfg.VAL_TEMPORAL_EMBARGO_FRAMES = 0
+    if cfg.VAL_TEMPORAL_EMBARGO_FRAMES < 0:
+        raise ValueError(
+            f"VAL_TEMPORAL_EMBARGO_FRAMES must be >= 0, got "
+            f"{cfg.VAL_TEMPORAL_EMBARGO_FRAMES}"
+        )
+    if cfg.get("VAL_SPLIT_MODE", None) is None:
+        cfg.VAL_SPLIT_MODE = "random"
+    if args.val_split_mode is not None:
+        cfg.VAL_SPLIT_MODE = str(args.val_split_mode)
+    if cfg.VAL_SPLIT_MODE not in ("random", "block"):
+        raise ValueError(f"Unknown VAL_SPLIT_MODE={cfg.VAL_SPLIT_MODE!r}")
+    if cfg.get("VAL_BLOCK_INDEX", None) is None:
+        cfg.VAL_BLOCK_INDEX = 5
+    if args.val_block_index is not None:
+        cfg.VAL_BLOCK_INDEX = int(args.val_block_index)
+    if cfg.get("VAL_EMBARGO_SCOPE", None) is None:
+        cfg.VAL_EMBARGO_SCOPE = "ped" if cfg.VAL_SPLIT_MODE == "random" else "scene"
+    if args.val_embargo_scope is not None:
+        cfg.VAL_EMBARGO_SCOPE = str(args.val_embargo_scope)
+    if cfg.VAL_EMBARGO_SCOPE not in ("ped", "scene"):
+        raise ValueError(f"Unknown VAL_EMBARGO_SCOPE={cfg.VAL_EMBARGO_SCOPE!r}")
+    if int(cfg.VAL_TEMPORAL_EMBARGO_FRAMES) > 0:
+        tag += (
+            f"_emb{int(cfg.VAL_TEMPORAL_EMBARGO_FRAMES)}"
+            f"{cfg.VAL_EMBARGO_SCOPE[0]}_{cfg.VAL_SPLIT_MODE}"
+        )
+        if cfg.VAL_SPLIT_MODE == "block":
+            tag += f"b{int(cfg.VAL_BLOCK_INDEX)}"
+
     tag += f"_ETH_ho{args.subset}_agent_vm{mode}_C{args.crop_size}"
     tag += f"_BS{cfg.train_batch_size}_EP{cfg.OPTIMIZATION.NUM_EPOCHS}"
     tag = tag.replace("__", "_")
@@ -422,6 +487,13 @@ def build_provenance(
         "use_agent_video": bool(ctx.USE_AGENT_VIDEO),
         "use_tri_modal_fusion": bool(ctx.USE_TRI_MODAL_FUSION),
         "use_causal_temporal_fusion": bool(ctx.USE_CAUSAL_TEMPORAL_FUSION),
+        "use_video_gating": bool(ctx.get("USE_VIDEO_GATING", False)),
+        "val_fraction": float(cfg.get("VAL_FRACTION", 0.1)),
+        "val_seed": int(cfg.get("VAL_SEED", 0)),
+        "val_embargo_frames": int(cfg.get("VAL_TEMPORAL_EMBARGO_FRAMES", 0)),
+        "val_embargo_scope": str(cfg.get("VAL_EMBARGO_SCOPE", "ped")),
+        "val_split_mode": str(cfg.get("VAL_SPLIT_MODE", "random")),
+        "val_block_index": int(cfg.get("VAL_BLOCK_INDEX", 5)),
         "agent_encoder": str(ctx.AGENT_ENCODER_TYPE),
         "diversity_weight": float(cfg.OPTIMIZATION.LOSS_WEIGHTS.get("div", 0.0)),
         "diversity_margin": float(cfg.OPTIMIZATION.get("DIVERSITY_MARGIN", 0.0)),
