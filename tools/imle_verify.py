@@ -32,6 +32,12 @@ EXPECTED_TEST_TRAJS: Dict[str, int] = {
     "zara2": 5616,
 }
 VALID_TEACHER_KEY_COUNTS = (410, 414)
+VALID_DISTILLATION_MODES = (
+    "teacher_imle_chamfer",
+    "teacher_imle_chamfer_with_gt",
+    "legacy_gt_imle",
+)
+VALID_TEACHER_SAMPLE_SOURCES = ("cache", "online")
 
 
 def audit_run(run_dir: Path, out_path: Optional[Path] = None) -> Dict[str, Any]:
@@ -84,9 +90,44 @@ def audit_run(run_dir: Path, out_path: Optional[Path] = None) -> Dict[str, Any]:
                 f"teacher_info.state_dict_keys={tinfo.get('state_dict_keys')!r}, "
                 f"expected one of {VALID_TEACHER_KEY_COUNTS}"
             )
-        warm = tinfo.get("warm_start") or {}
+        warm = prov.get("student_key_load_summary") or (tinfo.get("warm_start") or {})
         if warm.get("loaded", 0) <= 0 or warm.get("missing_in_student", 0) or warm.get("shape_mismatches", 0):
             errors.append(f"invalid teacher warm-start stats: {warm}")
+        # ---- MoFlow Algorithm-1 distillation contract ------------------------
+        dm = prov.get("distillation_mode")
+        if dm not in VALID_DISTILLATION_MODES:
+            errors.append(f"provenance.distillation_mode={dm!r} not in {VALID_DISTILLATION_MODES}")
+        source = prov.get("teacher_sample_source")
+        if source not in VALID_TEACHER_SAMPLE_SOURCES:
+            errors.append(
+                f"provenance.teacher_sample_source={source!r} not in "
+                f"{VALID_TEACHER_SAMPLE_SOURCES}"
+            )
+        steps = prov.get("teacher_sampling_steps")
+        if not isinstance(steps, int) or steps <= 0:
+            errors.append(f"invalid provenance.teacher_sampling_steps={steps!r}")
+        m = prov.get("imle_num_samples_m")
+        if not isinstance(m, int) or m <= 1:
+            errors.append(f"invalid provenance.imle_num_samples_m={m!r} (paper requires m>1)")
+        k = prov.get("teacher_num_rollouts_k")
+        if k != 20:
+            errors.append(f"provenance.teacher_num_rollouts_k={k!r}, expected 20")
+        gt_w = prov.get("gt_loss_weight", prov.get("loss_reg_gt_weight"))
+        if not isinstance(gt_w, (int, float)) or float(gt_w) < 0:
+            errors.append(f"invalid provenance.gt_loss_weight={gt_w!r}")
+        elif dm == "teacher_imle_chamfer" and float(gt_w) != 0.0:
+            errors.append(
+                f"pure teacher_imle_chamfer requires gt_loss_weight=0.0, got {gt_w}"
+            )
+        if prov.get("omitted_time_conditioning") is not True:
+            errors.append("provenance.omitted_time_conditioning must be true")
+        for key, expected in (
+            ("student_has_time_mlp", False),
+            ("student_adaLN_keys", 0),
+            ("student_decoder_use_adaln", False),
+        ):
+            if key in warm and warm[key] != expected:
+                errors.append(f"student key-load summary {key}={warm[key]!r}, expected {expected!r}")
         if int(prov.get("val_embargo_frames", 0) or 0) > 0 and diag_path is None:
             errors.append("missing val_split_diagnostics.json (embargo active)")
 
@@ -114,6 +155,7 @@ def audit_run(run_dir: Path, out_path: Optional[Path] = None) -> Dict[str, Any]:
             ("objective", "set"),
             ("latent_tau", 0),
             ("denoising_head_preds", 20),
+            ("distillation_mode", prov.get("distillation_mode") if prov else "teacher_imle_chamfer"),
         ):
             if cfg_yml.get(key) != expected:
                 errors.append(f"config {key}={cfg_yml.get(key)!r}, expected {expected!r}")

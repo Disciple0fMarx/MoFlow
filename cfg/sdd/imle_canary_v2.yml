@@ -42,9 +42,11 @@ sigma_data                   : 0.13
 t_schedule                   : 'logit_normal'
 drop_method                  : 'None'
 LOSS_VELOCITY                : False
-denoising_head_preds         : 20                # K teacher trajectories / IMLE samples
+denoising_head_preds         : 20                # K teacher rollouts / IMLE set size
 k_preds                      : 20
-num_to_gen                   : 30                # M IMLE generator hypotheses
+num_to_gen                   : 20                # m student hypotheses (paper: m=20)
+distillation_mode            : 'teacher_imle_chamfer'
+teacher_sample_source        : 'online'          # or 'cache' with --teacher_rollout_cache
 loss_reg_chamfer_weight      : 1.0
 loss_reg_gt_weight           : 0.0
 loss_reg_reduction           : 'sum'

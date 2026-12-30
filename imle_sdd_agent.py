@@ -2,9 +2,10 @@
 
 Companion to ``fm_sdd_agent.py``: reuses its exact ``SDDAgentCentricDataset`` +
 ``collate_sdd_agent`` + ``ETHMotionTransformer`` visual contract, freezes the
-Stage-3 teacher, samples K=20 teacher trajectory sets with 10-step Euler, and
-trains an ``ETHIMLETransformer`` student warm-started on
-``context_encoder`` / ``motion_decoder``.
+Stage-3 teacher, and per MoFlow Algorithm 1 samples $K=20$ teacher trajectory
+rollouts with 10-step Euler (online or via ``--teacher_rollout_cache``) to
+train an ``ETHIMLETransformer`` student warm-started on
+``context_encoder`` / ``motion_decoder`` with flow-time/adaLN omitted.
 
 Five locked modes (``--mode``): ``off``, ``static``, ``full``, ``arm_a``
 (agent_off), ``arm_b`` (trimodal_full).
@@ -45,6 +46,7 @@ from utils.imle_parity import (
     load_teacher_provenance,
     resolve_and_copy_norm_bounds,
     resolve_mode,
+    resolve_teacher_rollout_cache,
     validate_teacher_provenance,
     write_provenance,
     write_val_split_diagnostics,
@@ -94,9 +96,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--teacher_ckpt", default=None, type=str)
     p.add_argument("--teacher_provenance", default=None, type=str)
     p.add_argument("--teacher_sampling_steps", default=10, type=int)
+    p.add_argument("--teacher_rollout_cache", default=None, type=str,
+                   help="Precomputed Algorithm-1 teacher rollout artifact (.pt) "
+                   "keyed to teacher ckpt + split + mode; skips online ODE passes.")
+    p.add_argument("--build_teacher_rollout_cache", default=None, type=str,
+                   help="Sample the frozen teacher once over the train split and "
+                   "write this .pt artifact, then train from it.")
 
     # ---- IMLE / optimization -------------------------------------------------
-    p.add_argument("--num_to_gen", default=None, type=int)
+    p.add_argument("--distillation_mode", default=None,
+                   choices=["teacher_imle_chamfer", "teacher_imle_chamfer_with_gt",
+                            "legacy_gt_imle"])
+    p.add_argument("--num_to_gen", "--imle_num_samples_m", dest="num_to_gen",
+                   default=None, type=int,
+                   help="m: number of one-step student hypotheses per context.")
     p.add_argument("--loss_reg_gt_weight", default=None, type=float)
     p.add_argument("--loss_reg_chamfer_weight", default=None, type=float)
     p.add_argument("--loss_reg_reduction", default=None, choices=["mean", "sum"])
@@ -203,13 +216,19 @@ def build_cfg(args: argparse.Namespace, sdd_root: str) -> tuple[Config, str, str
         value = getattr(args, arg_name)
         if value is not None:
             setattr(cfg, cfg_name, value)
-    cfg.num_to_gen = int(cfg.get("num_to_gen", 30))
+    cfg.num_to_gen = int(cfg.get("num_to_gen", 20))
     cfg.loss_reg_reduction = str(cfg.get("loss_reg_reduction", "sum"))
     cfg.loss_reg_squared = bool(cfg.get("loss_reg_squared", False))
     cfg.loss_reg_gt_weight = float(cfg.get("loss_reg_gt_weight", 0.0))
     cfg.loss_reg_chamfer_weight = float(cfg.get("loss_reg_chamfer_weight", 1.0))
     cfg.denoising_head_preds = int(cfg.get("denoising_head_preds", 20))
     cfg.k_preds = int(cfg.get("k_preds", 20))
+    cfg.distillation_mode = str(
+        args.distillation_mode
+        or cfg.get("distillation_mode", "teacher_imle_chamfer")
+    )
+    if cfg.distillation_mode == "teacher_imle_chamfer" and cfg.loss_reg_gt_weight > 0:
+        cfg.distillation_mode = "teacher_imle_chamfer_with_gt"
 
     if args.init_lr is not None:
         cfg.OPTIMIZATION.LR = args.init_lr
@@ -342,6 +361,11 @@ def main() -> None:
     imle_model, warm_start = build_network(cfg, logger, teacher_sd)
     teacher, teacher_info = build_distillation_teacher(cfg, mode, teacher_sd, logger)
     teacher_info.update({"checkpoint": str(teacher_path), "warm_start": warm_start})
+    rollout_cache = resolve_teacher_rollout_cache(
+        args, cfg, mode=mode, split="train", scene=args.held_out_scene,
+        teacher=teacher, teacher_ckpt=teacher_path, train_loader=train_loader,
+        logger=logger,
+    )
 
     provenance = build_imle_provenance(
         args, cfg, mode, teacher_info=teacher_info, data_dir=sdd_root
@@ -361,6 +385,7 @@ def main() -> None:
         ema_update_every=1,
         save_samples=args.save_samples,
         teacher=teacher,
+        rollout_cache=rollout_cache,
     )
     if getattr(cfg, "VAL_SPLIT_DIAGNOSTICS", None):
         write_val_split_diagnostics(cfg, cfg.VAL_SPLIT_DIAGNOSTICS)

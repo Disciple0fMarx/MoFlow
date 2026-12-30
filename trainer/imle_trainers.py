@@ -58,6 +58,7 @@ class IMLETrainer(object):
 		ema_update_every=1,
         save_samples=False,
         teacher=None,
+        rollout_cache=None,
         *awgs, **kwargs
     ):
         super().__init__()
@@ -66,6 +67,17 @@ class IMLETrainer(object):
         self.cfg = cfg
         self.imle_model = imle_generator
         self.teacher = teacher
+        self.rollout_cache = rollout_cache
+        self.distillation_mode = str(cfg.get("distillation_mode", "teacher_imle_chamfer"))
+        self.teacher_sample_source = (
+            "cache" if rollout_cache is not None
+            else ("online" if teacher is not None else "none")
+        )
+        if self.distillation_mode == "teacher_imle_chamfer" and self.teacher_sample_source == "none":
+            raise ValueError(
+                "distillation_mode='teacher_imle_chamfer' requires either a frozen "
+                "teacher (online ODE pass) or --teacher_rollout_cache."
+            )
         self.tb_log = tb_log
         self.logger = logger
 
@@ -208,11 +220,18 @@ class IMLETrainer(object):
 
     @torch.no_grad()
     def teacher_targets(self, data):
-        """Generate the K=20 teacher trajectory set used as IMLE chamfer target.
+        """Populate ``data['y_t']`` with Algorithm-1 teacher rollouts $\\hat{Y}^1_{1:K}$.
 
-        Uses the exact Stage-3 teacher (10-step Euler) so the student matches
-        the teacher's predicted distribution, not just raw ground truth.
+        ``cache`` looks up the precomputed, context-hashed rollout artifact;
+        ``online`` runs a ``torch.no_grad()`` Stage-3 ODE sampling pass (10-step
+        Euler by default).  Neither path uses raw ground truth as the primary
+        Chamfer target.
         """
+        cache = getattr(self, "rollout_cache", None)
+        if cache is not None:
+            data['y_t'] = cache.get(data)
+            data['y_pred_data'] = data['y_t']
+            return data
         if self.teacher is None:
             return data
         assert self.teacher.device == self.device, (
@@ -239,7 +258,10 @@ class IMLETrainer(object):
 
         # init
         accelerator = self.accelerator
-        self.logger.info('training start')
+        self.logger.info(
+            "training start | distillation_mode=%s teacher_sample_source=%s",
+            self.distillation_mode, self.teacher_sample_source,
+        )
         iter_per_epoch = self.train_num_steps // self.cfg.OPTIMIZATION.NUM_EPOCHS
 
         with tqdm(initial = self.step, total = self.train_num_steps, disable = not accelerator.is_main_process) as pbar:

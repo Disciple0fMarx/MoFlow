@@ -259,6 +259,6 @@ class ETHIMLETransformer(nn.Module):
             raise NotImplementedError
 
         # readout layers
-        denoiser_x = self.reg_head(readout_token)  													# [B, K, A, F * D]
+        denoiser_x = self.reg_head(readout_token)  													# [B, M, K, A, F * D]
 
         return denoiser_x

@@ -23,6 +23,10 @@ from utils.norm_bounds import (
     resolve_run_dir_from_checkpoint,
     save_norm_bounds,
 )
+from utils.imle_rollout_cache import (
+    TeacherRolloutCache,
+    rollout_cache_fingerprint,
+)
 
 IMLE_MODES: Tuple[str, ...] = ("off", "static", "full", "arm_a", "arm_b")
 _NORM_BOUND_KEYS = ("past_traj_min", "past_traj_max", "fut_traj_min", "fut_traj_max")
@@ -224,6 +228,17 @@ def copy_teacher_weights_to_imle(
     keys with mismatched shapes raise (never silently skip a real mismatch).
     """
     student_sd = model.state_dict()
+    # MoFlow paper: the IMLE student shares the teacher's context encoder and
+    # motion decoder, but omits all flow-time positional encoding / adaLN layers.
+    has_time_mlp = any(k.startswith("time_mlp.") for k in student_sd)
+    student_adaLN_keys = sum("adaLN" in k for k in student_sd)
+    decoder_use_adaln = bool(getattr(model.motion_decoder, "use_adaln", False))
+    if has_time_mlp or student_adaLN_keys or decoder_use_adaln:
+        raise ValueError(
+            "[imle student] flow-time conditioning must be omitted: "
+            f"time_mlp={has_time_mlp}, adaLN_keys={student_adaLN_keys}, "
+            f"motion_decoder.use_adaln={decoder_use_adaln}"
+        )
     bare_teacher = {
         (k[len("model.") :] if k.startswith("model.") else k): v
         for k, v in teacher_sd.items()
@@ -264,6 +279,11 @@ def copy_teacher_weights_to_imle(
         "shape_mismatches": len(mismatched),
         "unexpected_teacher_only": len(missing) + len(skipped),
         "student_only_in_copied_subset": len(student_only),
+        "student_state_dict_keys": len(student_sd),
+        "student_has_time_mlp": has_time_mlp,
+        "student_adaLN_keys": student_adaLN_keys,
+        "student_decoder_use_adaln": decoder_use_adaln,
+        "omitted_time_conditioning": True,
     }
     msg = "[imle teacher warm-start] " + json.dumps(stats, sort_keys=True)
     if missing or mismatched:
@@ -436,15 +456,86 @@ def build_imle_provenance(
         "teacher_ckpt": str(getattr(args, "teacher_ckpt", None) or ""),
         "teacher_provenance_path": str(getattr(args, "teacher_provenance", None) or ""),
         "teacher_info": teacher_info,
-        "num_to_gen": int(cfg.get("num_to_gen", 30)),
+        # ---- MoFlow Algorithm-1 distillation contract -----------------------
+        "distillation_mode": str(cfg.get("distillation_mode", "teacher_imle_chamfer")),
+        "teacher_sampling_steps": int(cfg.get("teacher_sampling_steps", 10)),
+        "teacher_sample_source": str(cfg.get("teacher_sample_source", "online")),
+        "teacher_rollout_cache": str(cfg.get("teacher_rollout_cache", "") or ""),
+        "num_to_gen": int(cfg.get("num_to_gen", 20)),
+        "imle_num_samples_m": int(cfg.get("num_to_gen", 20)),
+        "teacher_num_rollouts_k": int(cfg.get("denoising_head_preds", 20)),
         "loss_reg_chamfer_weight": float(cfg.get("loss_reg_chamfer_weight", 1.0)),
         "loss_reg_gt_weight": float(cfg.get("loss_reg_gt_weight", 0.0)),
+        "gt_loss_weight": float(cfg.get("loss_reg_gt_weight", 0.0)),
+        "omitted_time_conditioning": True,
+        "student_key_load_summary": (teacher_info or {}).get("warm_start") or {},
     }
     if getattr(args, "crop_cache_dir", None):
         from utils.agent_crops import cache_manifest_digest
 
         prov["crop_cache_manifest_sha256"] = cache_manifest_digest(args.crop_cache_dir)
     return prov
+
+
+def resolve_teacher_rollout_cache(
+    args: Any,
+    cfg: Any,
+    *,
+    mode: str,
+    split: str,
+    scene: str | None,
+    teacher: Any,
+    teacher_ckpt: str | Path,
+    train_loader: Any,
+    logger: Any = None,
+) -> Optional[TeacherRolloutCache]:
+    """Load (or build) the Algorithm-1 teacher rollout cache for ``train_loader``.
+
+    Returns ``None`` when caching is not requested, in which case the trainer
+    samples teacher rollouts online with ``torch.no_grad()``.  Sets
+    ``cfg.teacher_sample_source`` and ``cfg.teacher_rollout_cache`` for provenance.
+    """
+    load_path = getattr(args, "teacher_rollout_cache", None)
+    build_path = getattr(args, "build_teacher_rollout_cache", None)
+    if not load_path and not build_path:
+        cfg.teacher_sample_source = "online"
+        cfg.teacher_rollout_cache = ""
+        return None
+
+    from tools.canary_v2_verify import _sha256
+
+    bounds_path = Path(cfg.cfg_dir) / "norm_bounds.json"
+    fingerprint = rollout_cache_fingerprint(
+        teacher_ckpt=teacher_ckpt,
+        mode=mode,
+        split=split,
+        scene=scene,
+        sampling_steps=int(cfg.get("teacher_sampling_steps", 10)),
+        num_rollouts=int(cfg.get("denoising_head_preds", 20)),
+        num_windows=len(train_loader.dataset),
+        data_norm_bounds_sha256=_sha256(bounds_path) if bounds_path.is_file() else None,
+    )
+    meta = {
+        "fingerprint": fingerprint,
+        "teacher_ckpt": str(teacher_ckpt),
+        "mode": mode,
+        "split": split,
+        "scene": str(scene or ""),
+        "teacher_sampling_steps": int(cfg.get("teacher_sampling_steps", 10)),
+        "denoising_head_preds": int(cfg.get("denoising_head_preds", 20)),
+    }
+    if build_path:
+        cache = TeacherRolloutCache.build(
+            teacher, train_loader, build_path, cfg, meta, logger=logger
+        )
+        cfg.teacher_rollout_cache = str(cache.path)
+    else:
+        cache = TeacherRolloutCache(load_path, expected_fingerprint=fingerprint)
+        cfg.teacher_rollout_cache = str(cache.path)
+    cfg.teacher_sample_source = "cache"
+    if logger is not None:
+        logger.info("[imle teacher rollouts] source=cache path=%s", cache.path)
+    return cache
 
 
 def write_provenance(cfg: Any, provenance: Dict[str, Any]) -> List[Path]:
@@ -487,6 +578,7 @@ __all__ = [
     "load_teacher_checkpoint",
     "load_teacher_provenance",
     "resolve_and_copy_norm_bounds",
+    "resolve_teacher_rollout_cache",
     "resolve_mode",
     "validate_teacher_provenance",
     "write_provenance",
