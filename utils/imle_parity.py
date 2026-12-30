@@ -557,6 +557,37 @@ def write_val_split_diagnostics(cfg: Any, diagnostics: Dict[str, Any]) -> Path:
     return path
 
 
+def imle_run_dir(results_root_dir: str, cfg_name: str, exp_name: str, tag_suffix: str) -> str:
+    """Exact run directory name used by IMLE entrypoints.
+
+    Mirrors ``Config.create_dirs(tag_suffix=...)``: the final directory name is
+    ``<exp_name><tag_suffix>`` (``exp_name`` is the *prefix*; empty by default).
+    External scripts should call this (or ``--print_run_dir``) instead of guessing.
+    """
+    tag = str(exp_name or "") + str(tag_suffix or "")
+    return str(Path(results_root_dir) / cfg_name / tag)
+
+
+def write_run_manifest(cfg: Any, *, mode: str, tag_suffix: str, args: Any = None) -> Path:
+    """Write ``run_dir.json`` so launchers can resolve the exact output path."""
+    manifest = {
+        "schema": "imle_run_dir_v1",
+        "cfg_dir": str(cfg.cfg_dir),
+        "model_dir": str(cfg.model_dir),
+        "log_dir": str(cfg.log_dir),
+        "cfg_name": str(cfg.cfg_name),
+        "exp_name": str(getattr(cfg, "tag", "") or ""),
+        "tag_suffix": str(tag_suffix),
+        "mode": str(mode),
+    }
+    if args is not None:
+        manifest["cli_exp"] = str(getattr(args, "exp_name", "") or "")
+    path = Path(cfg.cfg_dir) / "run_dir.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return path
+
+
 def crop_bypass_flags(args: Any) -> Dict[str, bool]:
     """Resolve ``--ignore-crop-video-mtime`` / ``CROP_CACHE_BYPASS=1``."""
     bypass = bool(getattr(args, "ignore_crop_video_mtime", False)) or (
@@ -574,6 +605,7 @@ __all__ = [
     "copy_teacher_weights_to_imle",
     "crop_bypass_flags",
     "git_commit",
+    "imle_run_dir",
     "infer_mode",
     "load_teacher_checkpoint",
     "load_teacher_provenance",
@@ -582,5 +614,6 @@ __all__ = [
     "resolve_mode",
     "validate_teacher_provenance",
     "write_provenance",
+    "write_run_manifest",
     "write_val_split_diagnostics",
 ]

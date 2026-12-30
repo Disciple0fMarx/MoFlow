@@ -45,10 +45,12 @@ from utils.imle_parity import (
     load_teacher_checkpoint,
     load_teacher_provenance,
     resolve_and_copy_norm_bounds,
+    imle_run_dir,
     resolve_mode,
     resolve_teacher_rollout_cache,
     validate_teacher_provenance,
     write_provenance,
+    write_run_manifest,
     write_val_split_diagnostics,
 )
 from utils.utils import back_up_code_git, log_config_to_file, set_random_seed
@@ -132,6 +134,9 @@ def parse_args() -> argparse.Namespace:
                    help="Smoke-test only: cap train windows after loading.")
     p.add_argument("--smoke_max_test", default=None, type=int,
                    help="Smoke-test only: cap test windows after loading.")
+    p.add_argument("--print_run_dir", action="store_true",
+                   help="Print the exact run directory (cfg_dir) that would be "
+                   "created by this config and exit before touching checkpoints/data.")
     return p.parse_args()
 
 
@@ -268,6 +273,8 @@ def init_basics(args: argparse.Namespace) -> tuple[Config, object, SummaryWriter
         print(f"[imle_sdd_agent] Kaggle detected -> SDD root: {sdd_root}")
     back_up_code_git(cfg, logger=logger)
     log_config_to_file(cfg.yml_dict, logger=logger)
+    write_run_manifest(cfg, mode=mode, tag_suffix=tag, args=args)
+    print(f"[imle_sdd_agent] run_dir={cfg.cfg_dir}")
     return cfg, logger, tb_log, mode, sdd_root
 
 
@@ -340,11 +347,15 @@ def build_network(cfg: Config, logger, teacher_sd: dict | None):
 
 def main() -> None:
     args = parse_args()
-    if not args.eval_only and args.held_out_scene is None:
+    if not args.eval_only and args.held_out_scene is None and not args.print_run_dir:
         raise SystemExit(
             "--held_out_scene is required for training. "
             f"Choose one of: {SDD_SCENES}"
         )
+    if args.print_run_dir:
+        cfg, tag, _ = build_cfg(args, str(expand_sdd_root(args.sdd_root)))
+        print(imle_run_dir(cfg.results_root_dir, cfg.cfg_name, args.exp_name, tag))
+        return
     cfg, logger, tb_log, mode, sdd_root = init_basics(args)
 
     teacher_sd, teacher_path = load_teacher_checkpoint(args.teacher_ckpt)

@@ -47,10 +47,12 @@ from utils.imle_parity import (
     load_teacher_checkpoint,
     load_teacher_provenance,
     resolve_and_copy_norm_bounds,
+    imle_run_dir,
     resolve_mode,
     resolve_teacher_rollout_cache,
     validate_teacher_provenance,
     write_provenance,
+    write_run_manifest,
     write_val_split_diagnostics,
 )
 from utils.utils import back_up_code_git, log_config_to_file, set_random_seed
@@ -139,6 +141,9 @@ def parse_args() -> argparse.Namespace:
                    help="Smoke-test only: cap train windows after loading.")
     p.add_argument("--smoke_max_test", default=None, type=int,
                    help="Smoke-test only: cap test windows after loading.")
+    p.add_argument("--print_run_dir", action="store_true",
+                   help="Print the exact run directory (cfg_dir) that would be "
+                   "created by this config and exit before touching checkpoints/data.")
     return p.parse_args()
 
 
@@ -274,6 +279,8 @@ def init_basics(args: argparse.Namespace, data_dir: str | None) -> tuple[Config,
     tb_log = SummaryWriter(log_dir=tb_dir)
     back_up_code_git(cfg, logger=logger)
     log_config_to_file(cfg.yml_dict, logger=logger)
+    write_run_manifest(cfg, mode=mode, tag_suffix=tag, args=args)
+    print(f"[imle_eth_agent] run_dir={cfg.cfg_dir}")
     return cfg, logger, tb_log, mode
 
 
@@ -334,6 +341,10 @@ def build_network(cfg: Config, logger, teacher_sd: dict | None):
 
 def main() -> None:
     args = parse_args()
+    if args.print_run_dir:
+        cfg, tag, _ = build_cfg(args)
+        print(imle_run_dir(cfg.results_root_dir, cfg.cfg_name, args.exp_name, tag))
+        return
     data_dir = resolve_data_dir(args)
     cfg, logger, tb_log, mode = init_basics(args, data_dir=data_dir)
 
