@@ -1,9 +1,11 @@
 
 import os 
 import copy
+import csv
 import math
 import os
 import pickle
+import time as _time
 import numpy as np 
 import matplotlib.pyplot as plt
 
@@ -23,10 +25,25 @@ from tqdm.auto import tqdm
 from utils.utils import set_random_seed
 from utils.normalization import unnormalize_min_max, unnormalize_sqrt
 
-from .denoising_model_trainers import exists, default, identity, has_int_squareroot, cycle, build_optimizer, build_scheduler
+from .denoising_model_trainers import (
+    Trainer,
+    build_embargoed_split,
+    build_optimizer,
+    build_scheduler,
+    build_val_loader_from_train,
+    cycle,
+    default,
+    exists,
+    has_int_squareroot,
+    identity,
+)
 
 
 class IMLETrainer(object):
+    # Reuse the exact FM evaluation CSV contract (columns + durable flush).
+    _EVAL_CSV_COLS = Trainer._EVAL_CSV_COLS
+    _flush_eval_csv = Trainer._flush_eval_csv
+
     def __init__(
         self,
 		cfg,
@@ -40,6 +57,7 @@ class IMLETrainer(object):
 		ema_decay=0.995,
 		ema_update_every=1,
         save_samples=False,
+        teacher=None,
         *awgs, **kwargs
     ):
         super().__init__()
@@ -47,11 +65,41 @@ class IMLETrainer(object):
         # init
         self.cfg = cfg
         self.imle_model = imle_generator
-        self.train_loader = train_loader
-        self.test_loader = test_loader
-        self.val_loader = default(val_loader, test_loader)
+        self.teacher = teacher
         self.tb_log = tb_log
         self.logger = logger
+
+        # Opt-in de-leaked validation split (legacy default: val == test_loader
+        # when no embargo flags are supplied, preserving historical runs).
+        embargo_frames = int(cfg.get("VAL_TEMPORAL_EMBARGO_FRAMES", 0) or 0)
+        if embargo_frames > 0 and val_loader is None:
+            train_loader, val_loader = build_embargoed_split(
+                cfg,
+                train_loader,
+                val_fraction=cfg.get("VAL_FRACTION", 0.1),
+                seed=cfg.get("VAL_SEED", 0),
+                embargo_frames=embargo_frames,
+                scope=cfg.get("VAL_EMBARGO_SCOPE", "ped"),
+                mode=cfg.get("VAL_SPLIT_MODE", "random"),
+                block_index=cfg.get("VAL_BLOCK_INDEX", 5),
+                logger=logger,
+            )
+        elif embargo_frames > 0 and logger is not None:
+            logger.warning(
+                "VAL_TEMPORAL_EMBARGO_FRAMES=%d ignored because an explicit "
+                "val_loader was supplied.",
+                embargo_frames,
+            )
+        if val_loader is None:
+            val_loader = build_val_loader_from_train(
+                cfg,
+                train_loader,
+                val_fraction=cfg.get("VAL_FRACTION", 0.1),
+                seed=cfg.get("VAL_SEED", 0),
+            )
+        self.train_loader = train_loader
+        self.test_loader = test_loader
+        self.val_loader = val_loader
 
         self.gradient_accumulate_every = gradient_accumulate_every
         self.ema_decay = ema_decay
@@ -60,7 +108,7 @@ class IMLETrainer(object):
         # config fields
         self.save_dir = Path(cfg.cfg_dir)
 
-        # sampling and training hyperparameters
+        # sampling and training hyperparameters (use effective train_loader)
         self.save_and_sample_every = cfg.checkpt_freq * len(train_loader)
         self.gradient_accumulate_every = gradient_accumulate_every
         self.train_num_steps = cfg.OPTIMIZATION.NUM_EPOCHS * len(train_loader)
@@ -93,8 +141,6 @@ class IMLETrainer(object):
         self.dl = cycle(train_dl_)
 
         self.test_loader = self.accelerator.prepare(test_loader)
-
-        val_loader = default(val_loader, test_loader)
         self.val_loader = self.accelerator.prepare(val_loader)
 
         # set counters and training states
@@ -160,6 +206,32 @@ class IMLETrainer(object):
         if exists(self.accelerator.scaler) and exists(data['scaler']):
             self.accelerator.scaler.load_state_dict(data['scaler'])
 
+    @torch.no_grad()
+    def teacher_targets(self, data):
+        """Generate the K=20 teacher trajectory set used as IMLE chamfer target.
+
+        Uses the exact Stage-3 teacher (10-step Euler) so the student matches
+        the teacher's predicted distribution, not just raw ground truth.
+        """
+        if self.teacher is None:
+            return data
+        assert self.teacher.device == self.device, (
+            f"Teacher device {self.teacher.device} != student device {self.device}"
+        )
+        pred_traj, pred_traj_at_t, _, _, _ = self.teacher.sample(
+            data,
+            num_trajs=self.cfg.denoising_head_preds,
+            return_all_states=False,
+        )
+        # [B, K, A, F*2] -> [B, K, A, T, 2] (normalized future scale)
+        data['y_t'] = rearrange(
+            pred_traj, 'b k a (f d) -> b k a f d', f=self.cfg.future_frames
+        )
+        data['y_pred_data'] = rearrange(
+            pred_traj_at_t[:, -1], 'b k a (f d) -> b k a f d', f=self.cfg.future_frames
+        )
+        return data
+
     def train(self):
         """
         Training loop
@@ -178,7 +250,11 @@ class IMLETrainer(object):
                 self.ema.ema_model.train()
 
                 for _ in range(self.gradient_accumulate_every):
-                    data = {k : v.to(self.device) for k, v in next(self.dl).items()}
+                    data = {
+                        k: (v.to(self.device) if torch.is_tensor(v) else v)
+                        for k, v in next(self.dl).items()
+                    }
+                    self.teacher_targets(data)
                     
                     log_dict = {'cur_epoch': self.step // iter_per_epoch}
 
@@ -437,71 +513,106 @@ class IMLETrainer(object):
         performance = {'FDE_min': [0,0,0,0], 'ADE_min': [0,0,0,0], 'FDE_avg': [0,0,0,0], 'ADE_avg': [0,0,0,0], 'A_var': [0,0,0,0], 'F_var': [0,0,0,0], 'MASD': [0,0,0,0]}
         performance_joint = {'JFDE_min': [0,0,0,0], 'JADE_min': [0,0,0,0], 'JFDE_avg': [0,0,0,0], 'JADE_avg': [0,0,0,0]}
         num_trajs = 0
-        ### record running time 
-        start = torch.cuda.Event(enable_timing=True)
-        end = torch.cuda.Event(enable_timing=True)
-        start.record()
+        failed_batches = 0
+        ### record running time (CPU-safe, mirrors 06edbb6 FM trainer guard)
+        device = getattr(self, "device", torch.device("cpu"))
+        device_type = getattr(device, "type", str(device))
+        use_cuda_timing = torch.cuda.is_available() and str(device_type).startswith("cuda")
+        if use_cuda_timing:
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
+        else:
+            start = end = None
+            wall_start = _time.perf_counter()
         for i_batch, data in enumerate(dl): 
-            bs = int(data['batch_size'])
-            data = {k : v.to(self.device) for k, v in data.items()}
+            try:
+                bs = int(data['batch_size'])
+                data = {
+                    k: (v.to(self.device) if torch.is_tensor(v) else v)
+                    for k, v in data.items()
+                }
 
-            pred_traj = self.sample_from_imle(data)
+                pred_traj = self.sample_from_imle(data)
 
-            fut_traj = rearrange(data['fut_traj_original_scale'], 'b a f d -> (b a) f d')               # [B, A, T, F] -> [B * A, T, F]
-            fut_traj_gt = fut_traj.unsqueeze(1).repeat(1, self.cfg.denoising_head_preds, 1, 1)          # [B * A, K, T, F]
-            distances = (fut_traj_gt - pred_traj).norm(p=2, dim=-1)                                     # [B * A, K, T]
+                fut_traj = rearrange(data['fut_traj_original_scale'], 'b a f d -> (b a) f d')               # [B, A, T, F] -> [B * A, T, F]
+                fut_traj_gt = fut_traj.unsqueeze(1).repeat(1, self.cfg.denoising_head_preds, 1, 1)          # [B * A, K, T, F]
+                distances = (fut_traj_gt - pred_traj).norm(p=2, dim=-1)                                     # [B * A, K, T]
 
+                if self.cfg.dataset == 'nba':
+                    freq = 5 
+                    factor_time = 1
+                elif self.cfg.dataset == 'eth_ucy':
+                    freq = 3
+                    factor_time = 1.2
+                elif self.cfg.dataset == 'sdd':
+                    freq = 3
+                    factor_time = 1.2
 
-            if self.cfg.dataset == 'nba':
-                freq = 5 
-                factor_time = 1
-            elif self.cfg.dataset == 'eth_ucy':
-                freq = 3
-                factor_time = 1.2
-            elif self.cfg.dataset == 'sdd':
-                freq = 3
-                factor_time = 1.2
-                
-            for time in range(1, 5):
-                ade, fde, ade_avg, fde_avg = self.compute_ADE_FDE(distances, int(time * freq))
-                jade, jfde, jade_avg, jfde_avg = self.compute_JADE_JFDE(distances, int(time * freq)) 
-                a_var, f_var = self.compute_avar_fvar(pred_traj, int(time * freq))
-                masd = self.compute_MASD(pred_traj, int(time * freq))
-                performance_joint['JADE_min'][time - 1] += jade.item()
-                performance_joint['JFDE_min'][time - 1] += jfde.item()
-                performance_joint['JADE_avg'][time - 1] += jade_avg.item()
-                performance_joint['JFDE_avg'][time - 1] += jfde_avg.item()
-                performance['ADE_min'][time - 1] += ade.item()
-                performance['FDE_min'][time - 1] += fde.item()
-                performance['ADE_avg'][time - 1] += ade_avg.item()
-                performance['FDE_avg'][time - 1] += fde_avg.item()
-                performance['A_var'][time - 1] += a_var.item()
-                performance['F_var'][time - 1] += f_var.item()
-                performance['MASD'][time - 1] += masd.item()
-             
-            num_trajs += fut_traj.shape[0]
+                for time in range(1, 5):
+                    ade, fde, ade_avg, fde_avg = self.compute_ADE_FDE(distances, int(time * freq))
+                    jade, jfde, jade_avg, jfde_avg = self.compute_JADE_JFDE(distances, int(time * freq)) 
+                    a_var, f_var = self.compute_avar_fvar(pred_traj, int(time * freq))
+                    masd = self.compute_MASD(pred_traj, int(time * freq))
+                    performance_joint['JADE_min'][time - 1] += jade.item()
+                    performance_joint['JFDE_min'][time - 1] += jfde.item()
+                    performance_joint['JADE_avg'][time - 1] += jade_avg.item()
+                    performance_joint['JFDE_avg'][time - 1] += jfde_avg.item()
+                    performance['ADE_min'][time - 1] += ade.item()
+                    performance['FDE_min'][time - 1] += fde.item()
+                    performance['ADE_avg'][time - 1] += ade_avg.item()
+                    performance['FDE_avg'][time - 1] += fde_avg.item()
+                    performance['A_var'][time - 1] += a_var.item()
+                    performance['F_var'][time - 1] += f_var.item()
+                    performance['MASD'][time - 1] += masd.item()
 
-            # save the imle samples
-            if self.save_samples:
-                pred_traj = rearrange(pred_traj, '(b a) k f d -> b k a f d', b=bs)  # [B, K, A, T, F]
-            
-                num_datapoints = len(pred_traj)
+                num_trajs += fut_traj.shape[0]
+                self._flush_eval_csv(
+                    performance, performance_joint, num_trajs, status,
+                    failed_batches=failed_batches, partial=True,
+                )
 
-                y_pred_data_ls = [pred_traj]
-                x_data_ls = [data]
+                # save the imle samples
+                if self.save_samples:
+                    pred_traj = rearrange(pred_traj, '(b a) k f d -> b k a f d', b=bs)  # [B, K, A, T, F]
 
-                solver_tag = self.cfg.get('solver_tag', '')
-                save_name = f'imle_samples_{status}_batch_{i_batch}_{num_datapoints}_{solver_tag}'
-                self.save_latent_states(y_pred_data_ls, x_data_ls, save_name)
-                
-                y_pred_data_ls, x_data_ls = [], []
-        end.record()
-        torch.cuda.synchronize()
-        self.logger.info(f'Time elapsed: {start.elapsed_time(end):.5f} ms')
-        self.logger.info(f'Time elapsed per scene: {start.elapsed_time(end)/len(dl.dataset):.5f} ms')
-        self.logger.info(f'Number of scenes: {len(dl.dataset)}')
+                    num_datapoints = len(pred_traj)
+
+                    y_pred_data_ls = [pred_traj]
+                    x_data_ls = [data]
+
+                    solver_tag = self.cfg.get('solver_tag', '')
+                    save_name = f'imle_samples_{status}_batch_{i_batch}_{num_datapoints}_{solver_tag}'
+                    self.save_latent_states(y_pred_data_ls, x_data_ls, save_name)
+
+                    y_pred_data_ls, x_data_ls = [], []
+            except (RuntimeError, ValueError) as e:
+                failed_batches += 1
+                self.logger.warning(
+                    "[eval %s] skipping failed batch %d: %s", status, i_batch, e
+                )
+        self._flush_eval_csv(
+            performance, performance_joint, num_trajs, status,
+            failed_batches=failed_batches, partial=False,
+        )
+        if use_cuda_timing:
+            end.record()
+            torch.cuda.synchronize()
+            total_runtime_ms = start.elapsed_time(end)
+        else:
+            total_runtime_ms = (_time.perf_counter() - wall_start) * 1000.0
+        scenes = len(dl.dataset) if len(dl.dataset) else 1
+        self.logger.info(f'Total runtime: {total_runtime_ms:.5f} ms')
+        self.logger.info(f'Time elapsed per scene: {total_runtime_ms / scenes:.5f} ms')
+        self.logger.info(f'Number of scenes: {scenes}')
+        if num_trajs == 0:
+            self.logger.warning(
+                "[eval %s] recorded 0 trajectories (%d batches failed); skipping metrics.",
+                status, failed_batches,
+            )
+            return fut_traj_gt if 'fut_traj_gt' in locals() else None, performance, 0
         cur_epoch = self.step // (self.train_num_steps // self.cfg.OPTIMIZATION.NUM_EPOCHS)
-        if not testing_mode: 
+        if not testing_mode:
             self.logger.info(f'{self.step}/{self.train_num_steps}, running inference on {num_trajs} agents (trajectories)')
             for time in range(4):
                 if self.tb_log:
